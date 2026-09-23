@@ -96,16 +96,24 @@ def photos_for(rows, key="stall_id") -> dict[int, dict]:
 
 
 def geocode(address: str) -> tuple[float, float] | None:
-    """Singapore address / building / postal code -> (lat, lon) via OneMap (free, no key)."""
+    """Singapore address / building / postal code -> (lat, lon).
+
+    OneMap (free, no key) first; if it is unreachable or finds nothing, fall back to our own
+    hawker_centre table (postal code or a word of the centre name), so "Maxwell" or "069184"
+    always resolves even offline.
+    """
     import requests
 
     try:
         r = requests.get("https://www.onemap.gov.sg/api/common/elastic/search",
                          params={"searchVal": address, "returnGeom": "Y", "getAddrDetails": "N", "pageNum": 1}, timeout=8)
         hit = (r.json().get("results") or [None])[0]
-    except (requests.RequestException, ValueError):
-        return None
-    return (float(hit["LATITUDE"]), float(hit["LONGITUDE"])) if hit else None
+        if hit:
+            return float(hit["LATITUDE"]), float(hit["LONGITUDE"])
+    except (requests.RequestException, ValueError, KeyError):
+        pass
+    row = fetch_one(queries.CENTRE_LOCATE, (address, f"%{address}%"))
+    return (float(row["latitude"]), float(row["longitude"])) if row else None
 
 
 def me() -> dict:
@@ -129,7 +137,7 @@ def home():
             lat, lon = located
         else:
             flash(f"Could not find '{address}'. Try a postal code, MRT station or building name.", "error")
-    searched = any([q, cuisine, grade, open_today])
+    searched = "q" in request.args or any([cuisine, grade, open_today])   # the find form was submitted
 
     with sql_conn() as conn, conn.cursor() as cur:
         cur.execute(queries.CENTRES_TODAY)
@@ -153,7 +161,11 @@ def home():
                 params.append(grade)
             if open_today:
                 where.append(queries.STALL_SEARCH_OPEN)
-            cur.execute(queries.STALL_SEARCH + " WHERE " + " AND ".join(where) + " ORDER BY " + SORTS[sort] + " LIMIT 50", params)
+            order = SORTS[sort]
+            if q:                                   # stalls whose NAME matches come before stalls that merely sell the dish
+                order = queries.STALL_SEARCH_NAME_FIRST + ", " + order
+                params.append(bq)
+            cur.execute(queries.STALL_SEARCH + " WHERE " + " AND ".join(where) + " ORDER BY " + order + " LIMIT 50", params)
             results = cur.fetchall()
         if lat is not None and lon is not None:
             near = call_rows(cur, "sp_stalls_near", (lat, lon, radius, 20))

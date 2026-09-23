@@ -8,7 +8,7 @@
 <p class="lede">low light, long queues, sharp chilli. <em>6,000 stalls, 123 centres, one rating.</em> hygiene grades from NEA, taste from the people who queue — collecting what tastes right.</p>
 
 <div class="grid">
-<form method="get" class="search">
+<form method="get" action="/#results" class="search">
   <strong>find a stall</strong>
   <label>Name / dish <input name="q" value="{{ q }}" placeholder="laksa, chicken rice…"></label>
   <label>Cuisine
@@ -29,7 +29,7 @@
   <button>search</button>
 </form>
 
-<form method="get" class="search">
+<form method="get" action="/#results" class="search">
   <strong>near me</strong>
   <label>Address, MRT or postal code <input name="address" value="{{ address }}" placeholder="Tanjong Pagar MRT, 069184…" size="26"></label>
   <label>Within <select name="radius">{% for m in [500, 1000, 2000, 5000] %}<option value="{{ m }}" {% if m == radius %}selected{% endif %}>{{ m }} m</option>{% endfor %}</select></label>
@@ -40,8 +40,11 @@
 </form>
 </div>
 
+<div id="results"></div>
 {% if searched %}
-<h2>{{ results | length }} stall(s)</h2>
+<h2>{{ results | length }} stall(s){% if q %} for “{{ q }}”{% endif %}</h2>
+{% if q %}<p class="muted"><small>stalls named after “{{ q }}” first, then stalls that have it on the menu</small></p>{% endif %}
+{% if not results %}<p>Nothing matched. Try a dish name (laksa, chicken rice, satay), a cuisine or a grade.</p>{% endif %}
 <table>
   <tr><th></th>{{ sort_th('Stall', 'name', sort) }}<th>Centre</th><th>Cuisine</th>{{ sort_th('Grade', 'grade', sort) }}{{ sort_th('Rating', 'rating', sort) }}{{ sort_th('Reviews', 'reviews', sort) }}{{ sort_th('From', 'price', sort) }}<th>Today</th></tr>
   {% for r in results %}

@@ -12,6 +12,7 @@ STALL_SEARCH_NAME = (
     "SELECT sd.stall_id FROM stall_dish sd JOIN dish di ON di.dish_id = sd.dish_id "
     "WHERE MATCH(di.name, di.romanised_name) AGAINST (%s IN BOOLEAN MODE)))"
 )
+STALL_SEARCH_NAME_FIRST = "(MATCH(s.name) AGAINST (%s IN BOOLEAN MODE) > 0) DESC"
 STALL_SEARCH_GRADE = "d.hygiene_grade = %s"
 STALL_SEARCH_OPEN = "d.centre_open_today = 1"
 STALL_SEARCH_ORDER = " ORDER BY d.bayesian_score DESC, d.stall_name LIMIT 50"
@@ -29,6 +30,8 @@ FT_DISHES = (
 
 # ---- centre ---------------------------------------------------------------
 CENTRE = "SELECT * FROM hawker_centre WHERE centre_id = %s"
+CENTRE_LOCATE = ("SELECT latitude, longitude FROM hawker_centre WHERE postal_code = %s OR name LIKE %s "
+                 "ORDER BY no_of_food_stalls DESC LIMIT 1")
 CENTRE_STATUS = "SELECT * FROM v_centre_status_today WHERE centre_id = %s"
 CENTRE_CLOSURES = "SELECT * FROM centre_closure WHERE centre_id = %s ORDER BY starts_on"
 CENTRE_RANKED = "SELECT * FROM v_stall_rank_in_centre WHERE centre_id = %s ORDER BY rank_in_centre, stall_name"
