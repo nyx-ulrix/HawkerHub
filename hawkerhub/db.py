@@ -32,15 +32,25 @@ def _load_dotenv() -> None:
 
 _load_dotenv()
 
+# When the app runs as a Deployer app with database access, Deployer injects one variable set per
+# managed source (DEPLOYER_DB_<SOURCE NAME>_...). The HH_* variables, if present, win.
+_DEPLOYER_SQL = "DEPLOYER_DB_HAWKERHUB_SQL_"
+_DEPLOYER_MONGO = "DEPLOYER_DB_HAWKERHUB_MONGO_"
+
+
+def _setting(name: str, deployer_name: str, default: str) -> str:
+    return os.environ.get(name) or os.environ.get(deployer_name) or default
+
+
 SQL = {
-    "host": os.environ.get("HH_SQL_HOST", "127.0.0.1"),
-    "port": int(os.environ.get("HH_SQL_PORT", "3306")),
-    "user": os.environ.get("HH_SQL_USER", "hawkerhub"),
-    "password": os.environ.get("HH_SQL_PASSWORD", ""),
-    "database": os.environ.get("HH_SQL_DATABASE", "hawkerhub"),
+    "host": _setting("HH_SQL_HOST", _DEPLOYER_SQL + "HOST", "127.0.0.1"),
+    "port": int(_setting("HH_SQL_PORT", _DEPLOYER_SQL + "PORT", "3306")),
+    "user": _setting("HH_SQL_USER", _DEPLOYER_SQL + "USER", "hawkerhub"),
+    "password": _setting("HH_SQL_PASSWORD", _DEPLOYER_SQL + "PASSWORD", ""),
+    "database": _setting("HH_SQL_DATABASE", _DEPLOYER_SQL + "DATABASE", "hawkerhub"),
 }
-MONGO_URI = os.environ.get("HH_MONGO_URI", "mongodb://127.0.0.1:27017/?directConnection=true")
-MONGO_DATABASE = os.environ.get("HH_MONGO_DATABASE", "hawkerhub")
+MONGO_URI = _setting("HH_MONGO_URI", _DEPLOYER_MONGO + "URL", "mongodb://127.0.0.1:27017/?directConnection=true")
+MONGO_DATABASE = _setting("HH_MONGO_DATABASE", _DEPLOYER_MONGO + "DATABASE", "hawkerhub")
 
 
 def sql_conn(*, autocommit: bool = False, dict_rows: bool = True) -> pymysql.connections.Connection:
