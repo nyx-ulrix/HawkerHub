@@ -1,0 +1,33 @@
+{% extends "base.html" %}
+{% block title %}Admin — {{ stall.name if stall else 'new stall' }}{% endblock %}
+{% block content %}
+<h1>{{ stall.name if stall else 'New stall' }}</h1>
+<form method="post">
+  <label>Name <input name="name" value="{{ stall.name if stall else '' }}" required maxlength="150"></label>
+  <label>Unit number <input name="unit_number" value="{{ stall.unit_number if stall else '' }}" required maxlength="20"></label>
+  <label>Centre <select name="centre_id">{% for c in centres %}<option value="{{ c.centre_id }}" {% if stall and c.centre_id == stall.centre_id %}selected{% endif %}>{{ c.name }}</option>{% endfor %}</select></label>
+  <label>Cuisine <select name="cuisine_id"><option value="">none</option>
+    {% for c in cuisines %}<option value="{{ c.cuisine_id }}" {% if stall and c.cuisine_id == stall.cuisine_id %}selected{% endif %}>{{ c.breadcrumb }}</option>{% endfor %}</select></label>
+  <label>Trade type <select name="trade_type"><option value="">none</option>
+    {% for t in trade_types %}<option {% if stall and t == stall.trade_type %}selected{% endif %}>{{ t }}</option>{% endfor %}</select></label>
+  <label>Monthly rental <input name="monthly_rental" type="number" step="0.01" min="0" value="{{ stall.monthly_rental if stall and stall.monthly_rental is not none else '' }}"></label>
+  <label><input type="checkbox" name="is_active" {% if not stall or stall.is_active %}checked{% endif %}> active</label>
+  <button>Save</button>
+</form>
+
+{% if stall %}
+<h2>Record hygiene grade</h2>
+<p>Current: {{ stall.hygiene_grade or '–' }}, {{ stall.demerit_points }} demerits{% if stall.grade_awarded_on %}, awarded {{ stall.grade_awarded_on }}{% endif %}</p>
+<form method="post" action="{{ url_for('admin.stall_grade', stall_id=stall.stall_id) }}">
+  <label>Grade <select name="grade">{% for g in 'ABCD' %}<option>{{ g }}</option>{% endfor %}</select></label>
+  <label>Demerit points (0–24) <input name="demerits" type="number" min="0" max="24" value="0"></label>
+  <label>Awarded on <input name="awarded_on" type="date" required></label>
+  <button>Record</button>
+</form>
+<table>
+  <tr><th>Awarded</th><th>Grade</th><th>Demerits</th><th>Recorded</th></tr>
+  {% for g in grades %}<tr><td>{{ g.awarded_on }}</td><td>{{ g.hygiene_grade }}</td><td>{{ g.demerit_points }}</td><td>{{ g.recorded_at | dt }}</td></tr>{% endfor %}
+</table>
+<p><a href="{{ url_for('admin.stall_menu', stall_id=stall.stall_id) }}">Menu</a> · <a href="{{ url_for('admin.stall_slots', stall_id=stall.stall_id) }}">Slots</a> · <a href="{{ url_for('main.stall', stall_id=stall.stall_id) }}">Public page</a></p>
+{% endif %}
+{% endblock %}

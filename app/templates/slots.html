@@ -1,0 +1,14 @@
+{% extends "base.html" %}
+{% block title %}Slots — {{ s.stall_name }}{% endblock %}
+{% block content %}
+<h1>Collection slots — <a href="{{ url_for('main.stall', stall_id=s.stall_id) }}">{{ s.stall_name }}</a></h1>
+<table>
+  <tr><th>Opens</th><th>Closes</th><th>Capacity</th><th>Booked</th><th>Seats left</th><th></th></tr>
+  {% for sl in slots %}
+  <tr class="{% if sl.is_full %}muted{% endif %}">
+    <td>{{ sl.opens_at | dt }}</td><td>{{ sl.closes_at | dt }}</td><td>{{ sl.capacity }}</td><td>{{ sl.booked }}</td><td>{{ sl.seats_left }}</td>
+    <td>{% if sl.is_full %}full{% else %}<a href="{{ url_for('main.preorder', slot_id=sl.slot_id) }}">Pre-order</a>{% endif %}</td>
+  </tr>
+  {% else %}<tr><td colspan="6">No future slots for this stall.</td></tr>{% endfor %}
+</table>
+{% endblock %}

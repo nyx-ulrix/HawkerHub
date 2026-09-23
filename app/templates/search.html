@@ -1,0 +1,31 @@
+{% extends "base.html" %}
+{% from "_macros.html" import thumb %}
+{% block title %}Search — HawkerHub{% endblock %}
+{% block content %}
+<p class="kicker">search</p>
+<h1>Stalls, dishes and reviews</h1>
+<form method="get" class="search"><input name="q" value="{{ q }}" placeholder="laksa, queue, spicy…" size="32" required> <button>search</button></form>
+{% if q %}
+<div class="cols">
+<section>
+  <h2>Stalls ({{ sql_stalls | length }})</h2>
+  <table>
+  {% for r in sql_stalls %}<tr>{{ thumb(photos, r.stall_id) }}<td><a href="{{ url_for('main.stall', stall_id=r.stall_id) }}">{{ r.name }}</a></td></tr>
+  {% else %}<tr><td>No stall names match.</td></tr>{% endfor %}</table>
+  <h2>Dishes ({{ sql_dishes | length }})</h2>
+  <table><tr><th>Dish</th><th>Sold at</th></tr>
+  {% for r in sql_dishes %}<tr><td>{{ r.name }} <small>{{ r.romanised_name or '' }}</small></td><td><a href="{{ url_for('main.home', q=r.name) }}">{{ r.stalls }} stalls</a></td></tr>
+  {% else %}<tr><td colspan="2">No dishes match.</td></tr>{% endfor %}</table>
+</section>
+<section>
+  <h2>Reviews mentioning “{{ q }}” ({{ mongo_hits | length }})</h2>
+  {% for h in mongo_hits %}
+  <article class="review">
+    <p><a href="{{ url_for('main.stall', stall_id=h.stall_id) }}">{{ stall_names.get(h.stall_id, 'stall ' ~ h.stall_id) }}</a> · {{ h.score }}★ {% if h.title %}<em>{{ h.title }}</em>{% endif %} <small>{{ h.created_at | dt('%d %b %Y') }}</small></p>
+    <p>{{ h.body }}</p>
+  </article>
+  {% else %}<p>No reviews mention that.</p>{% endfor %}
+</section>
+</div>
+{% endif %}
+{% endblock %}

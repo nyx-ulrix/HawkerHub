@@ -1,0 +1,16 @@
+{% extends "base.html" %}
+{% block title %}Admin — HawkerHub{% endblock %}
+{% block content %}
+<h1>Admin</h1>
+<ul>
+  {% if current_user.role == 'admin' %}
+  <li><a href="{{ url_for('admin.stalls') }}">Stalls</a> — create, edit, deactivate, record grades, menus, slots</li>
+  <li><a href="{{ url_for('admin.dishes') }}">Dishes</a></li>
+  <li><a href="{{ url_for('admin.centres') }}">Centres</a> — closures</li>
+  <li><a href="{{ url_for('admin.consistency_page') }}">Cross-store consistency</a></li>
+  <li><a href="{{ url_for('main.analytics') }}">Insights</a> — refresh the leaderboard</li>
+  {% else %}
+  <li>Stall owners: open a stall page and use <code>/admin/stalls/&lt;id&gt;/slots</code> to add collection slots.</li>
+  {% endif %}
+</ul>
+{% endblock %}

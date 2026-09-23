@@ -1,0 +1,135 @@
+{% extends "base.html" %}
+{% from "_macros.html" import stars %}
+{% block title %}{{ s.stall_name }} — HawkerHub{% endblock %}
+
+{# Recursive macro: replies nest to any depth (replies[].replies[]...) #}
+{% macro render_replies(items, depth, doc_id) %}
+  {% for r in items %}
+  <div class="reply" style="margin-left:{{ depth * 1.5 }}em">
+    <p><strong>{{ names.get(r.user_id, r.user_id[:8]) }}</strong> <small>{{ r.created_at | dt('%d %b %Y') }}</small><br>{{ r.body }}</p>
+    {% if current_user %}
+    <form method="post" action="{{ url_for('main.reply_post', hex_id=doc_id) }}" class="inline">
+      <input type="hidden" name="stall_id" value="{{ s.stall_id }}">
+      <input type="hidden" name="parent" value="{{ r.reply_id }}">
+      <input name="body" placeholder="reply…" required> <button>reply</button>
+    </form>
+    {% endif %}
+    {{ render_replies(r.replies or [], depth + 1, doc_id) }}
+  </div>
+  {% endfor %}
+{% endmacro %}
+
+{% block content %}
+{% if profile and profile.photos %}{% set ph = profile.photos[0] %}
+<figure class="hero"><img src="{{ ph.url }}" alt="{{ ph.caption }}"><figcaption>{{ ph.caption }} · photo <a href="{{ ph.source }}">{{ ph.credit }}</a></figcaption></figure>
+{% endif %}
+<p class="kicker"><a href="{{ url_for('main.centre', centre_id=s.centre_id) }}">{{ s.centre_name }}</a> · {{ s.cuisine_name or 'hawker fare' }} · #{{ s.unit_number }}</p>
+<h1>{{ s.stall_name }}</h1>
+<div class="signals">
+  <div class="signal ink"><b>{{ s.hygiene_grade or '–' }}</b><span>nea grade</span></div>
+  <div class="signal"><b>{{ '%.1f' | format(s.raw_mean) if s.raw_mean is not none else '–' }}</b><span>rating · {{ s.review_count }} reviews</span></div>
+  <div class="signal"><b>{{ s.favourite_count }}</b><span>favourites</span></div>
+  {% if s.cheapest_dish %}<div class="signal"><b>${{ s.cheapest_dish }}</b><span>from</span></div>{% endif %}
+  <div class="signal"><b>{% if open_now is none %}–{% elif open_now and s.centre_open_today %}open{% else %}closed{% endif %}</b><span>right now</span></div>
+</div>
+<p>{{ stars(s.raw_mean, s.review_count) }}
+{% if s.grade_awarded_on %} · grade awarded {{ s.grade_awarded_on }}{% if s.demerit_points %}, {{ s.demerit_points }} demerit points{% endif %}{% endif %}
+{% if s.is_suspended %} · <span class="closed">suspended</span>{% endif %}
+{% if not s.is_active %} · <span class="closed">no longer operating</span>{% endif %}
+{% if not s.centre_open_today %} · <span class="closed">centre closed today</span>{% endif %}</p>
+<p>{% if s.tags %}{% for t in s.tags.split(', ') %}<span class="tag">{{ t }}</span>{% endfor %}{% else %}<small>no tags yet</small>{% endif %}</p>
+<p><a href="{{ url_for('main.slots', stall_id=s.stall_id) }}">Pre-order for collection →</a></p>
+
+{% if current_user %}
+<div class="row">
+  <form method="post" action="{{ url_for('main.favourite', stall_id=s.stall_id) }}" class="inline">
+    {% if is_fav %}<input type="hidden" name="action" value="remove"><button>★ unfavourite</button>
+    {% else %}<button>☆ favourite</button>{% endif %}
+  </form>
+  <form method="post" action="{{ url_for('main.tag', stall_id=s.stall_id) }}" class="inline">
+    <select name="tag_id">{% for t in all_tags %}<option value="{{ t.tag_id }}">{{ t.category }}: {{ t.label }}</option>{% endfor %}</select>
+    <button>tag this stall</button>
+  </form>
+</div>
+{% endif %}
+
+<div class="cols">
+<section>
+  <h2>Menu</h2>
+  <table>
+    <tr><th>Dish</th><th>Price</th><th></th></tr>
+    {% for d in menu %}
+    <tr class="{% if not d.is_available %}muted{% endif %}"><td>{{ d.name }}{% if d.romanised_name %} <small>({{ d.romanised_name }})</small>{% endif %}</td>
+        <td>${{ d.price }}</td><td>{% if d.is_signature %}<span class="badge">signature</span>{% endif %}{% if not d.is_available %} <small>sold out</small>{% endif %}</td></tr>
+    {% endfor %}
+  </table>
+  {% if profile and profile.top_dishes %}
+  <p><small>most talked about: {% for d in profile.top_dishes if d.mentions %}{{ d.name }} ({{ d.mentions }}){% if not loop.last %}, {% endif %}{% endfor %}</small></p>
+  {% endif %}
+</section>
+
+<section>
+  <h2>Opening hours</h2>
+  {% if profile and profile.opening_hours %}
+  <p>{% if open_now %}<span class="badge ink">open now</span>{% elif open_now is not none %}<span class="badge">closed now</span>{% endif %}</p>
+  <table class="hours">
+    {% for d in days %}
+    <tr class="{{ 'today' if d == today }}"><td>{{ d }}</td>
+      <td>{% for w in profile.opening_hours[d] %}{{ w[0] }}–{{ w[1] }}{% if not loop.last %}, {% endif %}{% else %}closed{% endfor %}</td></tr>
+    {% endfor %}
+  </table>
+  {% else %}<p><small>Hours not listed yet.</small></p>{% endif %}
+
+  <h2>Hygiene record</h2>
+  <table>
+    <tr><th>Awarded</th><th>Grade</th><th>Demerit points</th></tr>
+    {% for g in grades %}<tr><td>{{ g.awarded_on }}</td><td>{{ g.hygiene_grade }}</td><td>{{ g.demerit_points }}</td></tr>{% endfor %}
+  </table>
+</section>
+</div>
+
+<h2>{{ 'Edit your review' if mine else 'Rate & review' }}</h2>
+{% if current_user %}
+<form method="post" action="{{ url_for('main.review_post', stall_id=s.stall_id) }}">
+  <label>Score
+    <select name="score">{% for i in [5,4,3,2,1] %}<option value="{{ i }}" {% if mine and mine.score == i %}selected{% endif %}>{{ '★' * i }}</option>{% endfor %}</select>
+  </label>
+  <label>Title <input name="title" value="{{ mine.title or '' if mine else '' }}"></label>
+  <label>Review <textarea name="body" required>{{ mine.body if mine else '' }}</textarea></label>
+  <fieldset><legend>What did you eat?</legend>
+    {% for d in menu %}<label class="inline"><input type="checkbox" name="dish_tags" value="{{ d.name }}" {% if mine and d.name in mine.dish_tags %}checked{% endif %}> {{ d.name }}</label>{% endfor %}
+  </fieldset>
+  <button>{{ 'save changes' if mine else 'post review' }}</button>
+</form>
+{% else %}<p><a href="{{ url_for('main.login') }}">Log in</a> to review.</p>{% endif %}
+
+<h2>Reviews ({{ total }})</h2>
+{% for d in docs %}
+<article class="review" id="r{{ d._id }}">
+  <p><strong>{{ names.get(d.user_id, d.user_id[:8]) }}</strong> {{ '★' * d.score }}{{ '☆' * (5 - d.score) }}
+     {% if d.title %}— <em>{{ d.title }}</em>{% endif %}
+     <small>{{ d.created_at | dt('%d %b %Y') }}{% if d.updated_at %} (edited){% endif %} · {{ d.helpful_votes }} found this helpful</small></p>
+  <p>{{ d.body }}</p>
+  {% if d.dish_tags %}<p>{% for t in d.dish_tags %}<span class="tag">{{ t }}</span>{% endfor %}</p>{% endif %}
+  {% if d.photos %}<p><small>Photos: {% for p in d.photos %}<a href="{{ p.url }}">{{ p.caption or ('photo ' ~ loop.index) }}</a>{% if not loop.last %} · {% endif %}{% endfor %}</small></p>{% endif %}
+  {% if d.edit_history %}<details><summary>{{ d.edit_history | length }} edit(s)</summary>
+    {% for e in d.edit_history %}<p><small>{{ e.edited_at | dt('%d %b %Y') }}: “{{ e.previous_body }}”</small></p>{% endfor %}</details>{% endif %}
+  {% if current_user and (d.user_id == current_user.user_id or current_user.role in ('moderator', 'admin')) %}
+  <form method="post" action="{{ url_for('main.review_delete', hex_id=d._id) }}" class="inline" onsubmit="return confirm('Delete this review?')"><button>delete</button></form>
+  {% endif %}
+  {% if current_user %}
+  <form method="post" action="{{ url_for('main.reply_post', hex_id=d._id) }}" class="inline">
+    <input type="hidden" name="stall_id" value="{{ s.stall_id }}">
+    <input name="body" placeholder="reply…" required> <button>reply</button>
+  </form>
+  {% endif %}
+  {{ render_replies(d.replies or [], 1, d._id) }}
+</article>
+{% else %}<p>No reviews yet — be the first.</p>{% endfor %}
+
+<p class="pager">
+  {% if page > 1 %}<a href="?page={{ page - 1 }}">← newer</a>{% endif %}
+  page {{ page }} / {{ pages }}
+  {% if page < pages %}<a href="?page={{ page + 1 }}">older →</a>{% endif %}
+</p>
+{% endblock %}

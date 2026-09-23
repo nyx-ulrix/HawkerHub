@@ -1,0 +1,27 @@
+{% extends "base.html" %}
+{% block title %}Admin — dishes{% endblock %}
+{% block content %}
+<h1>Dishes</h1>
+<h2>New dish</h2>
+<form method="post">
+  <label>Name <input name="name" required maxlength="120"></label>
+  <label>Romanised name <input name="romanised_name" maxlength="120"></label>
+  <label>Description <input name="description" maxlength="255"></label>
+  <button>Create</button>
+</form>
+<table>
+  <tr><th>#</th><th>Name</th><th>Romanised</th><th>Description</th><th></th></tr>
+  {% for d in dishes %}
+  <tr>
+    <form method="post">
+      <input type="hidden" name="dish_id" value="{{ d.dish_id }}">
+      <td>{{ d.dish_id }}</td>
+      <td><input name="name" value="{{ d.name }}" required></td>
+      <td><input name="romanised_name" value="{{ d.romanised_name or '' }}"></td>
+      <td><input name="description" value="{{ d.description or '' }}" size="40"></td>
+      <td><button>Save</button></td>
+    </form>
+  </tr>
+  {% endfor %}
+</table>
+{% endblock %}

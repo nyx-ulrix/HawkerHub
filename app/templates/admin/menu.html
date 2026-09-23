@@ -1,0 +1,29 @@
+{% extends "base.html" %}
+{% block title %}Admin — menu of {{ stall.name }}{% endblock %}
+{% block content %}
+<h1>Menu — {{ stall.name }}</h1>
+<table>
+  <tr><th>Dish</th><th>Price</th><th>Signature</th><th>Available</th><th></th></tr>
+  {% for d in menu %}
+  <tr>
+    <form method="post">
+      <input type="hidden" name="dish_id" value="{{ d.dish_id }}">
+      <td>{{ d.name }}</td>
+      <td><input name="price" type="number" step="0.01" min="0.01" max="999.99" value="{{ d.price }}"></td>
+      <td><input type="checkbox" name="is_signature" {% if d.is_signature %}checked{% endif %}></td>
+      <td><input type="checkbox" name="is_available" {% if d.is_available %}checked{% endif %}></td>
+      <td><button>Save</button> <button name="action" value="remove">Remove</button></td>
+    </form>
+  </tr>
+  {% endfor %}
+</table>
+<h2>Add a dish to the menu</h2>
+<form method="post">
+  <label>Dish <select name="dish_id">{% for d in dishes %}<option value="{{ d.dish_id }}">{{ d.name }}</option>{% endfor %}</select></label>
+  <label>Price <input name="price" type="number" step="0.01" min="0.01" max="999.99" required></label>
+  <label><input type="checkbox" name="is_signature"> signature</label>
+  <label><input type="checkbox" name="is_available" checked> available</label>
+  <button>Add</button>
+</form>
+<p><a href="{{ url_for('admin.stall_edit', stall_id=stall.stall_id) }}">← stall</a></p>
+{% endblock %}

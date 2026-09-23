@@ -1,0 +1,113 @@
+"""MongoDB collection definitions, applied through PyMongo.
+
+`mongo/01_collections.js` is the same definition as a mongosh script (for the Deployer
+Query tab and the report). Keep the two in step.
+"""
+
+from __future__ import annotations
+
+from pymongo import ASCENDING, DESCENDING, GEOSPHERE, TEXT
+from pymongo.database import Database
+
+REVIEW_SCHEMA = {
+    "bsonType": "object",
+    "required": ["stall_id", "user_id", "score", "body", "source", "created_at"],
+    "properties": {
+        "stall_id": {"bsonType": "int"},
+        "user_id": {"bsonType": "string", "pattern": "^[0-9a-f-]{36}$"},
+        "rating_ref": {"bsonType": ["long", "int", "null"]},
+        "score": {"bsonType": "int", "minimum": 1, "maximum": 5},
+        "title": {"bsonType": ["string", "null"]},
+        "body": {"bsonType": "string", "minLength": 1},
+        "language": {"bsonType": "string"},
+        "dish_tags": {"bsonType": "array", "items": {"bsonType": "string"}},
+        "location": {
+            "bsonType": "object",
+            "required": ["type", "coordinates"],
+            "properties": {
+                "type": {"enum": ["Point"]},
+                "coordinates": {"bsonType": "array", "minItems": 2, "maxItems": 2},
+            },
+        },
+        "photos": {"bsonType": "array", "items": {"bsonType": "object", "required": ["url"]}},
+        "replies": {"bsonType": "array"},
+        "edit_history": {"bsonType": "array"},
+        "helpful_votes": {"bsonType": "int", "minimum": 0},
+        "source": {"enum": ["user", "import"]},
+        "created_at": {"bsonType": "date"},
+        "updated_at": {"bsonType": ["date", "null"]},
+    },
+}
+
+PROFILE_SCHEMA = {
+    "bsonType": "object",
+    "required": ["_id", "name", "centre", "location", "scores", "refreshed_at", "source_version"],
+    "properties": {
+        "_id": {"bsonType": "int"},
+        "name": {"bsonType": "string"},
+        "centre": {"bsonType": "object", "required": ["centre_id", "name"]},
+        "cuisine": {"bsonType": ["object", "null"]},
+        "hygiene": {"bsonType": ["object", "null"]},
+        "opening_hours": {"bsonType": ["object", "null"]},
+        "location": {"bsonType": "object", "required": ["type", "coordinates"]},
+        "scores": {"bsonType": "object", "required": ["raw_mean", "bayesian", "review_count", "histogram"]},
+        "top_dishes": {"bsonType": "array"},
+        "recent_reviews": {"bsonType": "array", "maxItems": 5},
+        "refreshed_at": {"bsonType": "date"},
+        "source_version": {"bsonType": ["long", "int"]},
+    },
+}
+
+CENTRE_GEO_SCHEMA = {
+    "bsonType": "object",
+    "required": ["centre_id", "type", "geometry", "properties", "ingested_at"],
+    "properties": {
+        "centre_id": {"bsonType": "int"},
+        "type": {"enum": ["Feature"]},
+        "geometry": {"bsonType": "object", "required": ["type", "coordinates"]},
+        "properties": {"bsonType": "object"},
+        "ingested_at": {"bsonType": "date"},
+    },
+}
+
+COLLECTIONS = ("reviews", "stall_profiles", "weather_readings", "centre_geo")
+
+
+def apply(db: Database) -> None:
+    """Drop and recreate the four collections with validators and indexes."""
+    for name in COLLECTIONS:
+        db.drop_collection(name)
+
+    db.create_collection("reviews", validator={"$jsonSchema": REVIEW_SCHEMA}, validationLevel="strict")
+    reviews = db["reviews"]
+    reviews.create_index([("stall_id", ASCENDING), ("created_at", DESCENDING)], name="ix_stall_recent")
+    reviews.create_index(
+        [("user_id", ASCENDING), ("stall_id", ASCENDING)],
+        name="uq_user_stall_user_source", unique=True, partialFilterExpression={"source": "user"},
+    )
+    reviews.create_index(
+        [("title", TEXT), ("body", TEXT), ("dish_tags", TEXT)],
+        name="ix_text", weights={"title": 5, "dish_tags": 3, "body": 1}, default_language="english",
+        language_override="text_language",  # `language` is the UI locale (en/zh/ms), not a stemmer name
+    )
+    reviews.create_index([("location", GEOSPHERE)], name="ix_geo")
+    reviews.create_index([("rating_ref", ASCENDING)], name="ix_rating_ref", sparse=True)
+
+    db.create_collection("stall_profiles", validator={"$jsonSchema": PROFILE_SCHEMA})
+    profiles = db["stall_profiles"]
+    profiles.create_index([("location", GEOSPHERE)], name="ix_geo")
+    profiles.create_index([("scores.bayesian", DESCENDING)], name="ix_bayesian")
+    profiles.create_index([("centre.centre_id", ASCENDING), ("scores.bayesian", DESCENDING)], name="ix_centre_rank")
+    profiles.create_index([("hygiene.grade", ASCENDING)], name="ix_grade")
+    profiles.create_index([("name", TEXT), ("top_dishes.name", TEXT)], name="ix_text", weights={"name": 5, "top_dishes.name": 2})
+
+    db.create_collection(
+        "weather_readings",
+        timeseries={"timeField": "ts", "metaField": "station", "granularity": "minutes"},
+        expireAfterSeconds=60 * 60 * 24 * 365,
+    )
+    db["weather_readings"].create_index([("station.id", ASCENDING), ("ts", DESCENDING)], name="ix_station_ts")
+
+    db.create_collection("centre_geo", validator={"$jsonSchema": CENTRE_GEO_SCHEMA})
+    db["centre_geo"].create_index([("centre_id", ASCENDING)], name="uq_centre", unique=True)
+    db["centre_geo"].create_index([("geometry", GEOSPHERE)], name="ix_geo")

@@ -1,0 +1,56 @@
+{% extends "base.html" %}
+{% from "_macros.html" import stars, thumb %}
+{% block title %}Insights — HawkerHub{% endblock %}
+{% block content %}
+<p class="kicker">insights</p>
+{% if not section %}
+<h1>Insights</h1>
+<p class="lede">the question behind hawkerhub: <em>does the crowd taste what the inspector sees?</em></p>
+<div class="grid">
+  <a class="cardlink" href="{{ url_for('main.analytics', section='hygiene') }}"><b>Hygiene vs taste</b>Average rating for every NEA grade, A to D.</a>
+  <a class="cardlink" href="{{ url_for('main.analytics', section='top') }}"><b>Top rated stalls</b>The twenty best-rated stalls across Singapore.</a>
+  <a class="cardlink" href="{{ url_for('main.analytics', section='centres') }}"><b>Best stall per centre</b>The number one stall in each hawker centre.</a>
+  <a class="cardlink" href="{{ url_for('main.analytics', section='weather') }}"><b>Rain, hour by hour</b>NEA rainfall across Singapore on {{ rain_day }}.</a>
+</div>
+
+{% elif section == 'hygiene' %}
+<h1>Hygiene vs taste</h1>
+<p class="lede">stalls with a better NEA grade also get better ratings — the gap between A and D is about a full star.</p>
+<table>
+  <tr><th>Grade</th><th>Stalls</th><th>Ratings</th><th>Average rating</th><th>Typical rating</th><th>Avg demerit points</th></tr>
+  {% for r in sql_hvs %}<tr><td><strong>{{ r.hygiene_grade }}</strong></td><td>{{ r.stalls }}</td><td>{{ r.ratings }}</td><td>{{ stars(r.mean_score) }}</td><td>{{ r.median_score }}★</td><td>{{ r.mean_demerits }}</td></tr>{% endfor %}
+</table>
+<p><a href="{{ url_for('main.analytics') }}">← all insights</a></p>
+
+{% elif section == 'top' %}
+<h1>Top rated stalls</h1>
+<p class="lede">ranked by rating weighted by number of reviews, so one five-star review cannot beat a hundred.</p>
+<p class="muted"><small>updated {{ mv.refreshed_at | dt }}</small>
+{% if current_user and current_user.role == 'admin' %}
+  <form method="post" action="{{ url_for('main.analytics_refresh') }}" class="inline"><button>refresh leaderboard</button></form>
+{% endif %}</p>
+<table>
+  <tr><th>#</th><th></th><th>Stall</th><th>Rating</th><th>Reviews</th></tr>
+  {% for r in top20 %}<tr><td>{{ loop.index }}</td>{{ thumb(photos, r.stall_id) }}<td><a href="{{ url_for('main.stall', stall_id=r.stall_id) }}">{{ r.stall_name }}</a></td><td>{{ stars(r.raw_mean) }}</td><td>{{ r.review_count }}</td></tr>{% endfor %}
+</table>
+<p><a href="{{ url_for('main.analytics') }}">← all insights</a></p>
+
+{% elif section == 'centres' %}
+<h1>Best stall per centre</h1>
+<table>
+  <tr><th>Stall</th><th>Centre</th><th>Grade</th><th>Rating</th><th>Reviews</th></tr>
+  {% for r in window %}<tr><td><a href="{{ url_for('main.stall', stall_id=r.stall_id) }}">{{ r.stall_name }}</a></td><td><a href="{{ url_for('main.centre', centre_id=r.centre_id) }}">{{ r.centre_name }}</a></td><td>{{ r.hygiene_grade or '–' }}</td><td>{{ stars(r.raw_mean) }}</td><td>{{ r.review_count }}</td></tr>{% endfor %}
+</table>
+<p><a href="{{ url_for('main.analytics') }}">← all insights</a></p>
+
+{% elif section == 'weather' %}
+<h1>Rain, hour by hour</h1>
+<p class="lede">{{ rain_day }} — total rainfall across NEA's stations. rainy lunch hours are quiet hours at open-air centres.</p>
+<table>
+  <tr><th>Hour</th><th>Rain (mm)</th><th>Stations reporting</th></tr>
+  {% for r in rain %}<tr><td>{{ r.hour_sgt | dt('%H:%M') }}</td><td>{{ r.rain_mm }}</td><td>{{ r.stations }}</td></tr>
+  {% else %}<tr><td colspan="3">No readings for that day.</td></tr>{% endfor %}
+</table>
+<p><a href="{{ url_for('main.analytics') }}">← all insights</a></p>
+{% endif %}
+{% endblock %}

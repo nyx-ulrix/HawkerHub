@@ -1,0 +1,123 @@
+# Testing and benchmarking
+
+All scripts are plain Python (no pytest); each one prints one `PASS` line per check, exits non-zero on
+the first failure, creates every row/document it needs and deletes it again in a `finally` block. They
+never truncate tables. Point them at the databases with the same environment variables the app uses:
+
+```powershell
+$env:HH_SQL_HOST="127.0.0.1"; $env:HH_SQL_PORT="13306"; $env:HH_SQL_USER="hh"; $env:HH_SQL_PASSWORD="hhpass"; $env:HH_SQL_DATABASE="hawkerhub"
+$env:HH_MONGO_URI="mongodb://127.0.0.1:27018/?directConnection=true"; $env:HH_MONGO_DATABASE="hawkerhub"
+
+python tests/test_constraints.py
+python tests/test_concurrency.py
+python tests/test_change_stream.py
+python bench/bench.py
+```
+
+(or put the values in `.env`; `hawkerhub/db.py` reads it). MongoDB must be a replica set (`rs0`) for
+the change-stream test. The worker itself is `python worker/profile_rebuilder.py` (`--sweep-interval N`,
+`--once`, `-v`); Ctrl-C stops it cleanly.
+
+## `tests/test_constraints.py`
+
+Every declarative rule and every stored-procedure guard, exercised negatively: the statement must fail
+with the named constraint (errno 4025 CHECK, 1062 UNIQUE, 1452 composite FK) or the named SIGNAL message
+(errno 1644), and the MongoDB validator (code 121) and partial unique index (E11000) likewise. Also the
+positive halves: `sp_cancel_preorder` releases the seat, `sp_record_grade` writes stall and history
+atomically and rolls both back when the history UNIQUE fires, `sp_upsert_rating` updates in place.
+
+```
+PASS ck_stall_grade: grade 'E' rejected (errno 4025)
+PASS ck_centre_lat_sg: swapped lat/long rejected (errno 4025)
+PASS ck_user_hash_not_plain: plaintext password rejected (errno 4025)
+PASS uq_rating_user_stall: second rating by same user for same stall rejected (errno 1062)
+PASS sp_upsert_rating: second call updated rating 4187 (score 4 -> 2) instead of duplicating
+PASS sp_add_slot: overlapping slot rejected (SIGNAL 'overlaps')
+PASS ck_slot_booked: booked = capacity + 1 rejected (errno 4025)
+PASS sp_book_preorder: dish not on the menu rejected (SIGNAL) and no seat consumed
+PASS fk_item_stall_dish: direct INSERT of a dish the stall does not sell rejected (errno 1452)
+PASS sp_book_preorder: second booking on a capacity-1 slot rejected (SIGNAL 'Slot is full')
+PASS sp_cancel_preorder: seat released (booked 1 -> 0) and re-bookable
+PASS sp_add_closure: overlapping closure rejected (SIGNAL 'overlaps')
+PASS sp_record_grade: stall + history written together; duplicate (stall_id, awarded_on) rolled both back
+PASS reviews validator: score 6 rejected (code 121 DocumentValidationFailure)
+PASS reviews validator: missing body rejected (code 121)
+PASS uq_user_stall_user_source: second source='user' review for same (user, stall) rejected (E11000)
+ALL CONSTRAINT CHECKS PASSED
+```
+
+## `tests/test_concurrency.py`
+
+Eight threads, each with its own connection, released together by a `threading.Barrier`, all trying to
+book the single seat of a capacity-1 slot. Part 1 goes through `sp_book_preorder` (`SELECT ... FOR
+UPDATE` on the slot row); part 2 is the same race written as read-check-write in Python with no lock and
+a 0.2 s pause between the read and the write, to show what the CHECK constraint `ck_slot_booked` catches
+on its own and what it cannot.
+
+```
+PASS guarded booking: 8 clients raced sp_book_preorder on slot 4506 in 174 ms -> 1 confirmed (preorder 1828), 7 x 'Slot is full', booked = 1 / 1, preorder rows = 1
+PASS unsafe booking: 8 clients did read-check-write without a lock on slot 4507 in 373 ms -> all 8 saw booked = 0 and inserted a preorder; 1 UPDATE succeeded, 7 raised errno 4025 ck_slot_booked; booked = 1 / 1 (never oversold) but 7 phantom preorder rows were left behind
+ALL CONCURRENCY CHECKS PASSED
+cleaned up slots [4506, 4507] and their preorders
+```
+
+Reading: with the row lock, seven callers wait behind the first and then see `booked = 1` and are
+refused before they insert anything. Without it, all eight read `booked = 0`, all eight insert a
+`preorder` header, and only the CHECK stops the seat counter at capacity; the seven headers without a
+seat are the "phantom" rows the lock exists to prevent.
+
+## `tests/test_change_stream.py`
+
+Starts `worker/profile_rebuilder.py --sweep-interval 0` as a subprocess, writes one review the way the
+app does (SQL row first, then the document), waits for `stall_profiles` to catch up, deletes it (document
+first, then the row) and waits again; then stops the worker, plants one orphan of each kind and runs
+`--once`.
+
+```
+PASS insert: stall 2 profile review_count 2 -> 3 (= 2 live reviews + 1), review 6ab2a309d73fff5823435948 in recent_reviews after 0.41s (source_version 1790092041001)
+PASS delete: review_count back to 2 and review gone from recent_reviews after 0.31s
+PASS resume token persisted to worker/.resume_token.json
+--- worker log ---
+2026-09-22 23:47:21,847 INFO profile_rebuilder: change stream open on reviews (resumed)
+2026-09-22 23:47:22,296 INFO profile_rebuilder: rebuilt 202 profile(s) at version 1790092041001 (201 written)
+2026-09-22 23:47:22,669 INFO profile_rebuilder: rebuilt 1 profile(s) at version 1790092042202 (1 written)
+------------------
+2026-09-22 23:47:23,141 INFO profile_rebuilder: sweep: found 1 SQL orphan(s), 1 Mongo orphan(s)
+2026-09-22 23:47:23,428 INFO profile_rebuilder: sweep: repaired -> 1 SQL row(s) unlinked, 1 Mongo doc(s) deleted
+PASS --once sweep: rating 4190 review_doc_id set to NULL; orphan document 6ab2a30ad73fff582343594a deleted
+ALL CHANGE STREAM CHECKS PASSED
+```
+
+The "rebuilt 202 profile(s)" line is the resume token at work: the worker was not running while
+`bench/bench.py` inserted and deleted 200 review documents, so on start-up it resumed from its saved
+token and replayed those 400 events in one debounced batch before handling the test's own insert.
+
+## `bench/bench.py`
+
+Writes `bench/results/latest.md` (tables, EXPLAIN / explain() summaries and a one-paragraph reading per
+section) and `latest.json`. 3 warm-ups then N = 30 runs per variant, `time.perf_counter`, one connection
+per store opened before timing. Section (f) inserts 200 rows and 200 documents and deletes them again.
+Figures from the run pasted into `latest.md` (MariaDB 11.8.9, MongoDB 5.0.33, 2,014 stalls, 3,773
+ratings/reviews, 2,013 profiles):
+
+| section | variant | p50 ms | p95 ms |
+|---|---|---|---|
+| (a) leaderboard top 20 | SQL live view `v_stall_scores` | 5.047 | 5.445 |
+| | SQL materialised `mv_stall_scores` | 0.612 | 0.716 |
+| | Mongo live aggregation `bayesian_scores()` | 13.813 | 16.231 |
+| | Mongo pre-aggregated `stall_profiles` | 0.646 | 0.683 |
+| (b) stall page | SQL, 4 queries | 4.363 | 4.836 |
+| | Mongo, 1 document | 0.601 | 0.646 |
+| (c) proximity 1.5 km | SQL `sp_stalls_near` | 0.931 | 1.019 |
+| | Mongo `$geoNear` | 1.392 | 1.542 |
+| (d) text "chicken rice" | SQL `MATCH ... AGAINST` on stall names | 1.194 | 1.317 |
+| | Mongo `$text` on reviews | 4.498 | 5.114 |
+| (e) hygiene vs sentiment | SQL `v_hygiene_vs_sentiment` | 5.315 | 5.577 |
+| | Mongo `hygiene_vs_sentiment()` | 4.423 | 5.267 |
+| (f) 200 single-row writes | SQL `sp_upsert_rating` (692 rows/s) | 1.253 | 2.534 |
+| | Mongo `insert_one` w=majority (502 docs/s) | 1.648 | 3.441 |
+
+See `bench/results/latest.md` for the EXPLAIN output (the leaderboard view scans `rating` twice via
+`ix_rating_stall` with a filesort; the text search uses `ix_stall_name_ft`), the Mongo `executionStats`
+(geo: 309 keys / 269 docs examined for 260 hits on `ix_geo`; text: 1,789 keys / 1,446 docs examined on
+`ix_text`) and the interpretation of each section.

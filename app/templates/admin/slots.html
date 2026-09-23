@@ -1,0 +1,15 @@
+{% extends "base.html" %}
+{% block title %}Admin — slots of {{ stall.name }}{% endblock %}
+{% block content %}
+<h1>Collection slots — {{ stall.name }}</h1>
+<form method="post">
+  <label>Opens <input name="opens_at" type="datetime-local" required></label>
+  <label>Closes <input name="closes_at" type="datetime-local" required></label>
+  <label>Capacity <input name="capacity" type="number" min="1" value="8" required></label>
+  <button>add slot</button>
+</form>
+<table>
+  <tr><th>#</th><th>Opens</th><th>Closes</th><th>Capacity</th><th>Booked</th><th>Future</th></tr>
+  {% for s in slots %}<tr><td>{{ s.slot_id }}</td><td>{{ s.opens_at | dt }}</td><td>{{ s.closes_at | dt }}</td><td>{{ s.capacity }}</td><td>{{ s.booked }}</td><td>{{ 'yes' if s.is_future else '' }}</td></tr>{% endfor %}
+</table>
+{% endblock %}

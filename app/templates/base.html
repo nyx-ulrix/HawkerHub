@@ -1,0 +1,37 @@
+<!doctype html>
+{# Jinja2 autoescaping is ON (Flask default for .html): every {{ }} below is HTML-escaped,
+   which is the XSS mitigation for user-written reviews, replies, names and tags. #}
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>{% block title %}HawkerHub{% endblock %}</title>
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Archivo+Black&family=Inter+Tight:wght@400;500&display=swap">
+  <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}">
+</head>
+<body>
+<header>
+  <nav>
+    <a class="brand" href="{{ url_for('main.home') }}">Hawkerhub</a>
+    <a href="{{ url_for('main.home') }}">Stalls</a>
+    <a href="{{ url_for('main.search') }}">Search</a>
+    <a href="{{ url_for('main.analytics') }}">Insights</a>
+    {% if current_user %}
+      <a href="{{ url_for('main.my_preorders') }}">Pre-orders</a>
+      {% if current_user.role in ('admin', 'stall_owner') %}<a href="{{ url_for('admin.index') }}">Admin</a>{% endif %}
+      <span class="right">{{ current_user.display_name }} · {{ current_user.role }} · <a href="{{ url_for('main.logout') }}">log out</a></span>
+    {% else %}
+      <span class="right"><a href="{{ url_for('main.login') }}">log in</a> · <a href="{{ url_for('main.register') }}">register</a></span>
+    {% endif %}
+  </nav>
+</header>
+<main>
+  {% with msgs = get_flashed_messages(with_categories=true) %}
+    {% for cat, m in msgs %}<div class="flash {{ cat }}">{{ m }}</div>{% endfor %}
+  {% endwith %}
+  {% block content %}{% endblock %}
+</main>
+<footer><em>hawkerhub</em> — low light, long queues, sharp chilli. collecting what tastes right.<br>centre data and photos: NEA via data.gov.sg · Google Maps · INF2003 project</footer>
+</body>
+</html>
