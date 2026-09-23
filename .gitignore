@@ -6,3 +6,4 @@ __pycache__/
 graphify-out/
 bench/results/*.json
 worker/.resume_token.json
+.claude/
