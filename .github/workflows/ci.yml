@@ -1,0 +1,53 @@
+name: build and test
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+
+      - name: Start MariaDB 11 and MongoDB 5.0 (docker-compose.yml)
+        run: docker compose up -d --wait
+
+      - name: Install dependencies
+        run: pip install -r requirements.txt
+
+      - name: Build both databases (schema, procedures, views, collections, NEA data)
+        run: python etl/load.py --scale 0.3
+
+      - name: Run the reference SQL and mongosh files
+        run: |
+          docker compose exec -T mariadb mariadb -uhawkerhub -phawkerhub hawkerhub < sql/02_verification.sql > /dev/null
+          docker compose exec -T mongodb mongosh --quiet hawkerhub < mongo/02_pipelines.js > /dev/null
+
+      - name: Integrity constraints and procedures
+        run: python tests/test_constraints.py
+
+      - name: Concurrency (8 clients racing for one seat)
+        run: python tests/test_concurrency.py
+
+      - name: Change stream and reconciliation sweeper
+        run: python tests/test_change_stream.py
+
+      - name: Web app smoke test
+        run: python tests/test_app.py
+
+      - name: Backup and restore drill
+        run: |
+          python scripts/backup.py backup
+          python scripts/backup.py verify
+
+      - name: Database logs
+        if: failure()
+        run: docker compose logs --tail 200

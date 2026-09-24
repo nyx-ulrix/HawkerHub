@@ -2,21 +2,22 @@
 
 All scripts are plain Python (no pytest); each one prints one `PASS` line per check, exits non-zero on
 the first failure, creates every row/document it needs and deletes it again in a `finally` block. They
-never truncate tables. Point them at the databases with the same environment variables the app uses:
+never truncate tables. They use the same settings as the app (`hawkerhub/db.py`: the
+`docker-compose.yml` defaults, or `.env`), so after `docker compose up -d --wait` and
+`python etl/load.py` they run as they are:
 
-```powershell
-$env:HH_SQL_HOST="127.0.0.1"; $env:HH_SQL_PORT="13306"; $env:HH_SQL_USER="hh"; $env:HH_SQL_PASSWORD="hhpass"; $env:HH_SQL_DATABASE="hawkerhub"
-$env:HH_MONGO_URI="mongodb://127.0.0.1:27018/?directConnection=true"; $env:HH_MONGO_DATABASE="hawkerhub"
-
+```bash
 python tests/test_constraints.py
 python tests/test_concurrency.py
 python tests/test_change_stream.py
+python tests/test_app.py
+python scripts/backup.py backup && python scripts/backup.py verify
 python bench/bench.py
 ```
 
-(or put the values in `.env`; `hawkerhub/db.py` reads it). MongoDB must be a replica set (`rs0`) for
-the change-stream test. The worker itself is `python worker/profile_rebuilder.py` (`--sweep-interval N`,
-`--once`, `-v`); Ctrl-C stops it cleanly.
+GitHub Actions runs the same sequence on every push (`.github/workflows/ci.yml`). MongoDB must be a
+replica set (`rs0`) for the change-stream test; the compose file sets that up. The worker itself is
+`python worker/profile_rebuilder.py` (`--sweep-interval N`, `--once`, `-v`); Ctrl-C stops it cleanly.
 
 ## `tests/test_constraints.py`
 

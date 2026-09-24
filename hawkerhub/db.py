@@ -1,8 +1,9 @@
 """Database connections for every HawkerHub component (ETL, app, worker, bench, tests).
 
-Settings come from environment variables or a `.env` file next to this repo's root
-(see `.env.example`). Both databases are managed by Deployer; the values are the
-ones shown under *Databases -> Connection* in the Deployer dashboard.
+Settings come from environment variables or a `.env` file in the repository root (see
+`.env.example`). The defaults match `docker-compose.yml`, so a fresh clone needs no `.env`:
+
+    docker compose up -d --wait   ->  MariaDB on 127.0.0.1:3307, MongoDB on 127.0.0.1:27018
 """
 
 from __future__ import annotations
@@ -32,25 +33,17 @@ def _load_dotenv() -> None:
 
 _load_dotenv()
 
-# When the app runs as a Deployer app with database access, Deployer injects one variable set per
-# managed source (DEPLOYER_DB_<SOURCE NAME>_...). The HH_* variables, if present, win.
-_DEPLOYER_SQL = "DEPLOYER_DB_HAWKERHUB_SQL_"
-_DEPLOYER_MONGO = "DEPLOYER_DB_HAWKERHUB_MONGO_"
-
-
-def _setting(name: str, deployer_name: str, default: str) -> str:
-    return os.environ.get(name) or os.environ.get(deployer_name) or default
-
-
 SQL = {
-    "host": _setting("HH_SQL_HOST", _DEPLOYER_SQL + "HOST", "127.0.0.1"),
-    "port": int(_setting("HH_SQL_PORT", _DEPLOYER_SQL + "PORT", "3306")),
-    "user": _setting("HH_SQL_USER", _DEPLOYER_SQL + "USER", "hawkerhub"),
-    "password": _setting("HH_SQL_PASSWORD", _DEPLOYER_SQL + "PASSWORD", ""),
-    "database": _setting("HH_SQL_DATABASE", _DEPLOYER_SQL + "DATABASE", "hawkerhub"),
+    "host": os.environ.get("HH_SQL_HOST", "127.0.0.1"),
+    "port": int(os.environ.get("HH_SQL_PORT", "3307")),
+    "user": os.environ.get("HH_SQL_USER", "hawkerhub"),
+    "password": os.environ.get("HH_SQL_PASSWORD", "hawkerhub"),
+    "database": os.environ.get("HH_SQL_DATABASE", "hawkerhub"),
 }
-MONGO_URI = _setting("HH_MONGO_URI", _DEPLOYER_MONGO + "URL", "mongodb://127.0.0.1:27017/?directConnection=true")
-MONGO_DATABASE = _setting("HH_MONGO_DATABASE", _DEPLOYER_MONGO + "DATABASE", "hawkerhub")
+MONGO_URI = os.environ.get(
+    "HH_MONGO_URI", f"mongodb://127.0.0.1:{os.environ.get('HH_MONGO_PORT', '27018')}/?directConnection=true"
+)
+MONGO_DATABASE = os.environ.get("HH_MONGO_DATABASE", "hawkerhub")
 
 
 def sql_conn(*, autocommit: bool = False, dict_rows: bool = True) -> pymysql.connections.Connection:

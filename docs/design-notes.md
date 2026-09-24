@@ -1,9 +1,10 @@
 # Design notes — from the brief to the implementation
 
 The project brief (`HawkerHub_Brief.md`) was written for PostgreSQL 16 + PostGIS and MongoDB 8.
-The team's databases are hosted on **Deployer**, a self-hosted platform that manages
-**MariaDB 11** and **MongoDB 5.0**. This page records every place the implementation departs
-from the brief and why, so the report can present the decisions rather than rediscover them.
+The implementation targets **MariaDB 11** and **MongoDB 5.0**, the versions available as managed
+databases on the team's hosting and the ones `docker-compose.yml` runs locally and in CI. This page
+records every place the implementation departs from the brief and why, so the report can present
+the decisions rather than rediscover them.
 
 ## 1. Relational store: MariaDB 11 instead of PostgreSQL + PostGIS
 
@@ -15,7 +16,7 @@ from the brief and why, so the report can present the decisions rather than redi
 | `jsonb` + GIN | `JSON` (`mv_stall_scores.histogram`, `CHECK (JSON_VALID(...))`), `JSON_VALUE` in `sp_book_preorder` | §2.16, §3.3 |
 | `citext` | `VARCHAR ... COLLATE utf8mb4_general_ci` | `app_user.email` |
 | `uuid` | `CHAR(36) DEFAULT (UUID())` | `app_user.user_id` |
-| triggers (`fn_preorder_recalc_total`) and SQL functions | **procedures only** — the managed DB user has no `SUPER` and the server has binary logging on, so `CREATE TRIGGER`/`CREATE FUNCTION` are refused (error 1419). Totals are set inside `sp_book_preorder`; `sp_recalc_preorder_total` covers ad-hoc edits; `sp_record_grade` writes the stall and its history atomically | §3 |
+| triggers (`fn_preorder_recalc_total`) and SQL functions | **procedures only** — the database user has no `SUPER` and the server has binary logging on (as on managed hosting, and in `docker-compose.yml`), so `CREATE TRIGGER`/`CREATE FUNCTION` are refused (error 1419). Totals are set inside `sp_book_preorder`; `sp_recalc_preorder_total` covers ad-hoc edits; `sp_record_grade` writes the stall and its history atomically | §3 |
 | `MATERIALIZED VIEW ... REFRESH CONCURRENTLY` | table `mv_stall_scores` + `sp_refresh_stall_scores` (delete + insert in one transaction) | §2.16, §3.8 |
 | `tsvector` + GIN | `FULLTEXT INDEX` on `stall.name` and `dish(name, romanised_name)`, `MATCH ... AGAINST (... IN BOOLEAN MODE)` | §2.4, §2.6 |
 | partial indexes (`WHERE is_active`) | full composite indexes leading with the same columns | §2 |
@@ -32,7 +33,7 @@ the guarded booking procedure with `SELECT ... FOR UPDATE`.
 ## 2. Document store: MongoDB 5.0
 
 MongoDB 5.0 has everything the brief needed from MongoDB 8: time-series collections, change
-streams (the managed instance is a one-node replica set `rs0`), `$setWindowFields` (used for the
+streams (`docker-compose.yml` runs a one-node replica set `rs0`), `$setWindowFields` (used for the
 global mean inside the Bayesian pipeline), `2dsphere`, weighted text indexes, JSON-schema
 validators and partial unique indexes.
 
@@ -43,8 +44,8 @@ validators and partial unique indexes.
 | `weather_readings` | a true time-series collection (`timeField: ts`, `metaField: station`, bucketed storage), 76k readings/day from NEA, rolled up with `$dateTrunc` |
 | `centre_geo` | the NEA GeoJSON features kept whole, `2dsphere`-indexed, without reshaping government data |
 
-Redis (live queue reports, API cache) from the brief was **not** built: Deployer does not manage a
-Redis per project, and it was the item the brief listed as safe to trim first.
+Redis (live queue reports, API cache) from the brief was **not** built: it held no source-of-truth
+data, and it was the item the brief listed as safe to trim first.
 
 ## 3. Cross-store consistency
 

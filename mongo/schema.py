@@ -1,7 +1,7 @@
 """MongoDB collection definitions, applied through PyMongo.
 
-`mongo/01_collections.js` is the same definition as a mongosh script (for the Deployer
-Query tab and the report). Keep the two in step.
+`mongo/01_collections.js` is the same definition as a mongosh script (for running by hand
+and for the report). Keep the two in step.
 """
 
 from __future__ import annotations

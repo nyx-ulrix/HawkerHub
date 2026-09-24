@@ -1,5 +1,4 @@
 .env
-deployer-*.json
 __pycache__/
 *.pyc
 .venv/
@@ -7,3 +6,4 @@ graphify-out/
 bench/results/*.json
 worker/.resume_token.json
 .claude/
+backups/
