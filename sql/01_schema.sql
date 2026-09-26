@@ -1,10 +1,11 @@
 -- ============================================================================
---  HawkerHub — relational schema (MariaDB 11, InnoDB)
+--  HawkerHub — relational schema (MariaDB 11.8, InnoDB)
 --  INF2003 Database Systems
 --
 --  Written for a restricted database user, as on managed MariaDB hosting and in
---  docker-compose.yml: GRANT ALL on this one database but no SUPER, with the
---  binary log on, so CREATE TRIGGER / CREATE FUNCTION are refused (error 1419).
+--  the local instance scripts/localdb.py sets up: GRANT ALL on this one database
+--  but no SUPER, with the binary log on, so CREATE TRIGGER / CREATE FUNCTION are
+--  refused (error 1419).
 --  Every rule the original PostgreSQL design put in triggers, functions or
 --  EXCLUDE constraints therefore lives in one of three places instead:
 --    * CHECK / UNIQUE / composite FOREIGN KEY constraints (declarative, always on)
@@ -12,9 +13,9 @@
 --      (overlap guards, booking, grade changes, denormalised totals)
 --    * views (recursive CTE, window functions, Bayesian scoring)
 --
---  Run against the target database (no CREATE DATABASE here; docker-compose.yml
+--  Run against the target database (no CREATE DATABASE here; scripts/localdb.py
 --  creates it):  python etl/load.py --schema-only
---           or   docker compose exec -T mariadb mariadb -uhawkerhub -phawkerhub hawkerhub < sql/01_schema.sql
+--           or   .localdb\mariadb\bin\mariadb -h127.0.0.1 -P3307 -uhawkerhub -phawkerhub hawkerhub < sql/01_schema.sql
 --  Companion files: sql/02_verification.sql (checks and negative tests),
 --  mongo/01_collections.js and mongo/02_pipelines.js (the document store).
 --
@@ -662,7 +663,7 @@ END;
 --
 --   sp_upsert_rating — one vote per user per stall, as a single INSERT ... ON DUPLICATE KEY UPDATE.
 --   Returns the rating id (new or existing) through the OUT parameter; the app stores it in the MongoDB
---   review document as rating_ref. Step 1 of the cross-store write protocol (SQL row first).
+--   review document as rating_ref. The first database write of the cross-store protocol (the SQL row is written before the MongoDB document).
 CREATE PROCEDURE sp_upsert_rating(
     IN p_user_id CHAR(36), IN p_stall_id INT UNSIGNED, IN p_score TINYINT UNSIGNED,
     IN p_review_doc_id CHAR(24), OUT p_rating_id BIGINT UNSIGNED)

@@ -1,5 +1,9 @@
 """Representative images for stalls and centres, from Google Maps.
 
+Where this file sits: an offline data-loading step, run by hand, not part of a web request.
+It writes photo lists into MongoDB; the API (app/routes.py) later reads them from
+stall_profiles.photos and centre_geo.photos and sends them to the React app.
+
 Stalls are generated, so they have no photos of their own. A stall is pictured by the Google Maps
 photos of its hawker centre (Places API (New), real photos of the place) or, when there are none, by
 the NEA photo of that centre (`hawker_centre.photo_url`, data.gov.sg).
@@ -47,6 +51,8 @@ def fetch(max_photos: int = 4) -> dict:
         centres = cur.fetchall()
     out: dict[str, dict] = {}
     for c in centres:
+        # Text Search: find the place by name and postal code, preferring results within 500 m of
+        # the centre's coordinates. The field mask asks Google for only the fields we use.
         r = requests.post(
             f"{PLACES}/places:searchText",
             headers={"X-Goog-Api-Key": key, "X-Goog-FieldMask": "places.id,places.displayName,places.photos,places.googleMapsUri"},
@@ -62,6 +68,8 @@ def fetch(max_photos: int = 4) -> dict:
         place = places[0]
         photos = []
         for ph in (place.get("photos") or [])[:max_photos]:
+            # skipHttpRedirect: return the final image URL as JSON instead of redirecting to it,
+            # so we can store that URL (it does not contain our API key).
             m = requests.get(f"{PLACES}/{ph['name']}/media",
                              params={"maxWidthPx": 800, "skipHttpRedirect": "true", "key": key}, timeout=30).json()
             uri = m.get("photoUri")
@@ -72,7 +80,7 @@ def fetch(max_photos: int = 4) -> dict:
                            "source": place.get("googleMapsUri"), "credit": f"Google Maps, {author}", "kind": "place"})
         out[str(c["centre_id"])] = {"place_id": place["id"], "name": place["displayName"]["text"],
                                     "maps_url": place.get("googleMapsUri"), "photos": photos}
-        time.sleep(0.1)
+        time.sleep(0.1)  # a short pause between centres to stay well inside Google's rate limits
     CENTRE_PHOTOS_JSON.write_text(json.dumps(out, indent=1, ensure_ascii=False), encoding="utf-8")
     print(f"{len(out)}/{len(centres)} centres found on Google Maps, "
           f"{sum(len(v['photos']) for v in out.values())} photos -> {CENTRE_PHOTOS_JSON}")
@@ -80,6 +88,7 @@ def fetch(max_photos: int = 4) -> dict:
 
 
 def load_centre_photos() -> dict:
+    """The saved result of fetch() ({centre_id: {...photos...}}), or {} if fetch() was never run."""
     return json.loads(CENTRE_PHOTOS_JSON.read_text(encoding="utf-8")) if CENTRE_PHOTOS_JSON.exists() else {}
 
 
@@ -89,6 +98,9 @@ def apply(db=None) -> int:
     Google Maps photos of the stall's hawker centre come first; when a centre has none (or no key
     was configured), the NEA photo of that centre (`hawker_centre.photo_url`, data.gov.sg) is used
     instead, so every stall still shows a real photo of the place where it is.
+
+    Reads stall + hawker_centre (MariaDB) and the saved JSON; writes stall_profiles.photos and
+    centre_geo.photos / maps_url (MongoDB). Returns how many stall profiles changed.
     """
     db = mongo_db() if db is None else db
     google = load_centre_photos()
@@ -107,6 +119,7 @@ def apply(db=None) -> int:
                        "credit": "NEA, data.gov.sg", "kind": "centre"}]
             from_nea += 1
         ops.append(UpdateOne({"_id": st["stall_id"]}, {"$set": {"photos": photos}}))
+    # One bulk_write sends all the updates in a single round trip instead of one per stall.
     n = db["stall_profiles"].bulk_write(ops, ordered=False).modified_count if ops else 0
     if google:
         db["centre_geo"].bulk_write(

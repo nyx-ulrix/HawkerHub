@@ -1,8 +1,8 @@
 # Design notes — from the brief to the implementation
 
 The project brief (`HawkerHub_Brief.md`) was written for PostgreSQL 16 + PostGIS and MongoDB 8.
-The implementation targets **MariaDB 11** and **MongoDB 5.0**, the versions available as managed
-databases on the team's hosting and the ones `docker-compose.yml` runs locally and in CI. This page
+The implementation targets **MariaDB 11.8 LTS** and **MongoDB 8.0**, which `scripts/localdb.py` installs
+as local instances (and CI runs from the official images). This page
 records every place the implementation departs from the brief and why, so the report can present
 the decisions rather than rediscover them.
 
@@ -16,7 +16,7 @@ the decisions rather than rediscover them.
 | `jsonb` + GIN | `JSON` (`mv_stall_scores.histogram`, `CHECK (JSON_VALID(...))`), `JSON_VALUE` in `sp_book_preorder` | §2.16, §3.3 |
 | `citext` | `VARCHAR ... COLLATE utf8mb4_general_ci` | `app_user.email` |
 | `uuid` | `CHAR(36) DEFAULT (UUID())` | `app_user.user_id` |
-| triggers (`fn_preorder_recalc_total`) and SQL functions | **procedures only** — the database user has no `SUPER` and the server has binary logging on (as on managed hosting, and in `docker-compose.yml`), so `CREATE TRIGGER`/`CREATE FUNCTION` are refused (error 1419). Totals are set inside `sp_book_preorder`; `sp_recalc_preorder_total` covers ad-hoc edits; `sp_record_grade` writes the stall and its history atomically | §3 |
+| triggers (`fn_preorder_recalc_total`) and SQL functions | **procedures only** — the database user has no `SUPER` and the server has binary logging on (as on managed MariaDB hosting, and in the local instance `scripts/localdb.py` configures), so `CREATE TRIGGER`/`CREATE FUNCTION` are refused (error 1419). Totals are set inside `sp_book_preorder`; `sp_recalc_preorder_total` covers ad-hoc edits; `sp_record_grade` writes the stall and its history atomically | §3 |
 | `MATERIALIZED VIEW ... REFRESH CONCURRENTLY` | table `mv_stall_scores` + `sp_refresh_stall_scores` (delete + insert in one transaction) | §2.16, §3.8 |
 | `tsvector` + GIN | `FULLTEXT INDEX` on `stall.name` and `dish(name, romanised_name)`, `MATCH ... AGAINST (... IN BOOLEAN MODE)` | §2.4, §2.6 |
 | partial indexes (`WHERE is_active`) | full composite indexes leading with the same columns | §2 |
@@ -30,10 +30,10 @@ the bcrypt-only `CHECK` on `password_hash`, the Singapore bounding-box `CHECK`, 
 window functions (`RANK`, `DENSE_RANK`, `PERCENT_RANK`, centred `AVG`), the recursive CTE view and
 the guarded booking procedure with `SELECT ... FOR UPDATE`.
 
-## 2. Document store: MongoDB 5.0
+## 2. Document store: MongoDB 8.0
 
-MongoDB 5.0 has everything the brief needed from MongoDB 8: time-series collections, change
-streams (`docker-compose.yml` runs a one-node replica set `rs0`), `$setWindowFields` (used for the
+MongoDB 8.0 is the version the brief named: time-series collections, change
+streams (the local instance is a one-node replica set `rs0`), `$setWindowFields` (used for the
 global mean inside the Bayesian pipeline), `2dsphere`, weighted text indexes, JSON-schema
 validators and partial unique indexes.
 

@@ -6,3 +6,6 @@ graphify-out/
 bench/results/*.json
 worker/.resume_token.json
 backups/
+.localdb/
+web/node_modules/
+web/dist/

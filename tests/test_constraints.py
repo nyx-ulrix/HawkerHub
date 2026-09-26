@@ -4,6 +4,11 @@
 
 Creates its own centre / stall / dishes / user, exercises every CHECK, UNIQUE, composite FK,
 stored procedure guard and MongoDB validator/index, and deletes everything it inserted.
+
+What it proves: the rules live in the databases themselves, not only in the app's Python code, so
+bad data is refused no matter which program writes it. Each check tries a bad write and passes
+only if the database refuses it with the expected error code and the expected constraint name.
+A final line "ALL CONSTRAINT CHECKS PASSED" means every rule fired.
 """
 
 from __future__ import annotations
@@ -22,8 +27,9 @@ from pymongo.errors import DuplicateKeyError, WriteError
 
 from hawkerhub.db import mongo_db, sql_conn
 
+# MariaDB error numbers: duplicate key, foreign key target missing, SIGNAL raised by a procedure, CHECK failed
 ER_DUP_ENTRY, ER_NO_REFERENCED_ROW, ER_SIGNAL, ER_CONSTRAINT_FAILED = 1062, 1452, 1644, 4025
-TAG = uuid.uuid4().hex[:8]
+TAG = uuid.uuid4().hex[:8]       # random suffix so test rows never clash with real data or an earlier run
 DEMO_USER = "11111111-1111-4111-8111-111111111111"
 
 
@@ -50,12 +56,14 @@ def call(cur, proc: str, args: tuple, out: bool = True):
 
 
 def main() -> None:
+    """Create throwaway fixtures, run every negative check, then delete the fixtures again."""
     conn = sql_conn(autocommit=True)
     cur = conn.cursor()
     db = mongo_db()
-    ids: dict = {}
+    ids: dict = {}               # everything created, so the finally block knows what to delete
     try:
         # ---------------------------------------------------------------- fixtures
+        # A private centre, stall, two dishes (one on the stall's menu, one not) and a user.
         cur.execute("INSERT INTO hawker_centre (nea_dataset_ref, name, latitude, longitude, geom) "
                     "VALUES (%s, %s, 1.30, 103.85, POINT(103.85, 1.30))", (f"TEST-{TAG}", f"ZZ Test Centre {TAG}"))
         ids["centre"] = cur.lastrowid
@@ -96,6 +104,7 @@ def main() -> None:
         cur.execute("DELETE FROM rating WHERE user_id = %s", (user,))
 
         # ---------------------------------------------------------------- sp_upsert_rating
+        # Rating the same stall twice through the procedure must update the one row, not add a second.
         r1 = call(cur, "sp_upsert_rating", (user, stall, 4, None))
         r2 = call(cur, "sp_upsert_rating", (user, stall, 2, None))
         cur.execute("SELECT COUNT(*) AS n, MAX(score) AS score FROM rating WHERE user_id = %s AND stall_id = %s", (user, stall))
@@ -104,6 +113,8 @@ def main() -> None:
         print(f"PASS sp_upsert_rating: second call updated rating {r1} (score 4 -> 2) instead of duplicating")
 
         # ---------------------------------------------------------------- slots and bookings
+        # A capacity-1 slot in 2031 (far from any seed data): overlap guard, seat count CHECK,
+        # menu check, the composite FK on preorder_item, "slot is full", and cancel releasing the seat.
         t0 = datetime(2031, 1, 1, 12, 0)
         slot = call(cur, "sp_add_slot", (stall, t0, t0 + timedelta(hours=1), 1))
         expect(ER_SIGNAL, "overlaps", call, cur, "sp_add_slot", (stall, t0 + timedelta(minutes=30), t0 + timedelta(hours=2), 5))
@@ -145,6 +156,8 @@ def main() -> None:
         print("PASS sp_add_closure: overlapping closure rejected (SIGNAL 'overlaps')")
 
         # ---------------------------------------------------------------- grade history atomicity
+        # sp_record_grade updates the stall and inserts a history row in one transaction. When the
+        # history insert fails (duplicate date), the stall update must be undone too.
         awarded = date(2031, 6, 1)
         call(cur, "sp_record_grade", (stall, "B", 2, awarded), out=False)
         cur.execute("SELECT hygiene_grade, demerit_points FROM stall WHERE stall_id = %s", (stall,))
@@ -159,6 +172,8 @@ def main() -> None:
         print("PASS sp_record_grade: stall + history written together; duplicate (stall_id, awarded_on) rolled both back")
 
         # ---------------------------------------------------------------- MongoDB validator + partial unique index
+        # The reviews collection has a $jsonSchema validator (code 121 on failure) and a unique index
+        # that allows only one source='user' review per (user, stall).
         base = {"stall_id": stall, "user_id": user, "rating_ref": None, "title": None, "body": "test body",
                 "language": "en", "dish_tags": [], "photos": [], "replies": [], "edit_history": [],
                 "helpful_votes": 0, "source": "user", "created_at": datetime.now(timezone.utc), "updated_at": None}
@@ -186,6 +201,8 @@ def main() -> None:
         print("PASS uq_user_stall_user_source: second source='user' review for same (user, stall) rejected (E11000)")
         print("ALL CONSTRAINT CHECKS PASSED")
     finally:
+        # Cleanup runs in `finally`, so it also happens when a check fails half-way: the database is
+        # left as it was and the test can be re-run. Children are deleted before their parents.
         db["reviews"].delete_many({"user_id": ids.get("user", "-")})
         for sql, key in [
             ("DELETE FROM preorder_item WHERE stall_id = %s", "stall"),

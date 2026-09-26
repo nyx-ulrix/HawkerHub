@@ -5,35 +5,45 @@ INF2003 Database Systems. It combines authoritative NEA data (centres, closure s
 GeoJSON, weather) with community data (ratings, reviews, favourites, pre-orders) and answers one
 analytical question: **does community sentiment track objective hygiene performance?**
 
-Two databases, split by workload:
+## Stack
 
-| Store | Holds | Why this store |
-|---|---|---|
-| **MariaDB 11** | centres, closures, cuisines, stalls, dishes, users, ratings, favourites, tags, collection slots, pre-orders | fixed structure, FK / CHECK / composite-key integrity, multi-statement transactions with row locks |
-| **MongoDB 5.0** (replica set) | reviews (nested replies, photos, edit history, GeoJSON), pre-aggregated stall profiles, NEA weather time series, centre GeoJSON | variable shape, geospatial + text indexes, time-series collection, change streams |
+| Layer | Technology |
+|---|---|
+| Frontend | React 19 + TypeScript (TSX), Vite, React Router, plain CSS (`web/`) |
+| Backend | Python 3.11 + Flask: a JSON API under `/api` that also serves the built React app (`app/`) |
+| Relational database | MariaDB 11.8 LTS — centres, stalls, menus, users, ratings, pre-orders |
+| Document database | MongoDB 8.0 (single-node replica set) — reviews with nested replies, stall profiles, weather time series, centre GeoJSON |
+| Drivers | PyMySQL and PyMongo, parameterised queries only |
+| Background worker | change stream that rebuilds stall profiles + hourly consistency sweeper (`worker/`) |
+| Tooling | `run.py` launcher, `scripts/localdb.py` local database instances, `scripts/backup.py`, GitHub Actions CI |
 
-The application layer is Flask + Jinja (server-rendered HTML), PyMySQL and PyMongo with
-parameterised queries only. `docs/design-notes.md` records where and why the implementation
-departs from the original PostgreSQL brief.
+Why two databases: MariaDB holds the data with a fixed shape and hard integrity rules (foreign keys,
+CHECK constraints, row-locking transactions); MongoDB holds the data whose shape varies or that is
+read as one piece (a review with its whole reply thread, a pre-aggregated stall profile, time-series
+readings). `docs/design-notes.md` explains every design decision and where it departs from the
+original brief.
 
 ## Repository layout
 
 ```
-docker-compose.yml          MariaDB 11 (binlog on) + MongoDB 5.0 replica set, for local use and CI
+run.py                      one launcher: setup, start, dev, build, load, test, backup
+app/                        Flask JSON API (routes.py public + member, admin.py, reviews.py cross-store writes)
+web/                        React + TypeScript frontend (src/pages/*, src/api.ts typed API client)
 sql/01_schema.sql           16 tables, constraints, 10 stored procedures, 7 views, every object documented
 sql/02_verification.sql     post-build checks, analysis queries and commented-out negative tests
-mongo/01_collections.js     4 collections with validators, indexes, time-series (mongosh script)
+sql/03_app_queries.sql      every SQL statement the API runs, as documented named blocks
+mongo/01_collections.js     4 collections with validators, indexes and the time-series collection
 mongo/02_pipelines.js       the aggregation pipelines as runnable mongosh (twins of the SQL views)
 mongo/schema.py             the collection definitions, applied through PyMongo by the loader
 hawkerhub/                  db.py connections, pipelines.py, profiles.py, consistency.py, images.py
 etl/fetch_data.py           downloads the NEA datasets and a day of weather readings (data/raw)
 etl/load.py                 builds both databases: schema, real NEA data, generated community data
-app/                        Flask application (routes listed in app/__init__.py)
 worker/profile_rebuilder.py change-stream rebuilder + hourly reconciliation sweeper
-tests/                      constraints, concurrency race, change stream, web app smoke test
+tests/                      constraints, concurrency race, change stream, full API test
 bench/bench.py              SQL-vs-NoSQL benchmark harness -> bench/results/latest.md
-scripts/backup.py           backup both stores, verify by restoring into scratch databases
-docs/                       design notes, consistency protocol, testing, backup/restore drill
+scripts/localdb.py          downloads, starts and stops the local MariaDB and MongoDB instances
+scripts/backup.py           backs up both databases and proves the backup restores
+docs/                       API contract, design notes, consistency protocol, testing, backup drill
 data/raw/                   NEA source files (Singapore Open Data Licence)
 .github/workflows/ci.yml    builds everything and runs every test on each push
 ```
@@ -42,8 +52,7 @@ data/raw/                   NEA source files (Singapore Open Data Licence)
 
 ### 1. Prerequisites
 
-- **Docker** with Compose v2 (Docker Desktop, or Docker Engine on Linux / inside WSL).
-- **Python 3.11+**.
+- Windows 10/11, **Python 3.11+** and **Node.js 20+** (for building the React frontend).
 
 ```bash
 git clone https://github.com/nyx-ulrix/HawkerHub.git
@@ -51,69 +60,69 @@ cd HawkerHub
 pip install -r requirements.txt
 ```
 
-### 2. Start the databases
+### 2. First-time setup
 
 ```bash
-docker compose up -d --wait
+python run.py setup
 ```
 
-MariaDB listens on `127.0.0.1:3307` and MongoDB on `127.0.0.1:27018` (loopback only), so they do
-not clash with a locally installed MySQL or MongoDB. The MariaDB user `hawkerhub` has rights on its
-own database only and the server runs with the binary log on, like a managed MariaDB service; MongoDB
-is a single-node replica set so change streams work. No `.env` is needed: the defaults in
-`hawkerhub/db.py` match the compose file. Copy `.env.example` to `.env` only to change ports,
-passwords or the Docker command (for Docker Engine inside WSL: `DOCKER=wsl -d Ubuntu --exec docker`).
+This does three things:
 
-### 3. Build the databases
+1. `scripts/localdb.py setup` downloads the official Windows builds of MariaDB 11.8 and MongoDB 8.0
+   (plus the MongoDB database tools and mongosh), checks each download against its published
+   SHA-256, unpacks them into `.localdb/` and starts both servers on `127.0.0.1` only:
+   MariaDB on port 3307 (user `hawkerhub` / `hawkerhub`, binary log on) and MongoDB on port 27018
+   (replica set `rs0`). Nothing is installed system-wide and no administrator rights are needed.
+2. Builds the React frontend (`npm install` + `npm run build` in `web/`).
+3. Builds both databases with `etl/load.py` (about 40 seconds): the schema, 123 real NEA centres
+   with their 2026 closures, about 6,700 generated stalls, 51,000 ratings each with a review
+   document, and a day of real NEA weather readings.
 
-```bash
-python etl/load.py              # ~40 s: schema, 123 NEA centres, ~6,700 stalls, ~51k ratings + reviews
-python etl/load.py --scale 0.3  # smaller build for laptops (this is what CI uses)
-```
-
-The loader drops and recreates every table and collection, runs `sql/01_schema.sql`, applies the
-collection definitions, loads the NEA files from `data/raw` (refresh them with
-`python etl/fetch_data.py`), generates the community data deterministically (seed 42), builds
-`stall_profiles`, pictures every stall and refreshes `mv_stall_scores`.
+No `.env` is needed: the defaults in `hawkerhub/db.py` match the local instances. Copy
+`.env.example` to `.env` only to change ports or passwords, or to point at other servers (on
+Linux or macOS, use any MariaDB 11 server and MongoDB replica set).
 
 Seed accounts (password for all of them: `hawker123`): `demo@hawkerhub.sg` (member),
 `moderator@hawkerhub.sg`, `admin@hawkerhub.sg`.
 
-### 4. Run
+### 3. Run
 
 ```bash
-python -m flask --app app run --port 5000        # http://127.0.0.1:5000
-python worker/profile_rebuilder.py               # second terminal: change stream + hourly sweeper
+python run.py          # databases + worker + site on http://127.0.0.1:5000
+python run.py dev      # same, plus the Vite dev server with hot reload on http://127.0.0.1:5173
+python run.py stop     # stop the local databases
 ```
 
-On Windows, `start.bat` does steps 2 to 4 in one go (it builds the databases on the first run).
+The databases run as background programs, not Windows services, so after a restart `python run.py`
+starts them again.
 
-### 5. Test, benchmark, back up
+### 4. Test, benchmark, back up
 
 ```bash
+python run.py test                  # all four test scripts + the backup/restore drill
 python tests/test_constraints.py    # every integrity rule must reject its bad row
 python tests/test_concurrency.py    # 8 threads race sp_book_preorder on a 1-seat slot
 python tests/test_change_stream.py  # review insert -> profile rebuilt; sweeper repairs orphans
-python tests/test_app.py            # every page renders; a review round-trips through both stores
-python scripts/backup.py backup     # dump both stores to backups/<timestamp>/
-python scripts/backup.py verify     # restore into scratch databases and compare with the live ones
+python tests/test_app.py            # the whole JSON API: pages, reviews, pre-orders, admin
+python run.py backup                # dump both databases to backups/<timestamp>/
+python run.py verify                # restore into scratch databases and compare with the live ones
 python bench/bench.py               # writes bench/results/latest.md
 ```
 
-GitHub Actions (`.github/workflows/ci.yml`) runs the build, the reference SQL and mongosh files,
-all four test scripts and the backup drill on every push. `docs/testing.md` shows the expected
-output.
+GitHub Actions (`.github/workflows/ci.yml`) runs the frontend build, the database build, the
+reference SQL and mongosh files, all four test scripts and the backup drill on every push, using
+the official MariaDB 11.8 and MongoDB 8.0 images on the same ports.
 
-### 6. Running the reference queries by hand
+### 5. Running the saved queries by hand
 
-```bash
-docker compose exec -T mariadb mariadb -uhawkerhub -phawkerhub hawkerhub < sql/02_verification.sql
-docker compose exec -T mongodb mongosh --quiet hawkerhub < mongo/02_pipelines.js
-docker compose exec mariadb mariadb -uhawkerhub -phawkerhub hawkerhub     # interactive SQL shell
-docker compose exec mongodb mongosh hawkerhub                            # interactive mongosh
+```powershell
+.localdb\mariadb\bin\mariadb -h127.0.0.1 -P3307 -uhawkerhub -phawkerhub hawkerhub          # SQL shell
+Get-Content sql\02_verification.sql | .localdb\mariadb\bin\mariadb -h127.0.0.1 -P3307 -uhawkerhub -phawkerhub hawkerhub
+.localdb\mongosh\bin\mongosh "mongodb://127.0.0.1:27018/hawkerhub?directConnection=true"   # mongosh
+.localdb\mongosh\bin\mongosh "mongodb://127.0.0.1:27018/hawkerhub?directConnection=true" mongo\02_pipelines.js
 ```
 
-### 7. Pictures (optional)
+### 6. Pictures (optional)
 
 Stalls and centres are pictured with the NEA photo of their hawker centre. For Google Maps photos
 instead, put a `GOOGLE_MAPS_API_KEY` (Places API (New)) in `.env`, then run
@@ -121,7 +130,7 @@ instead, put a `GOOGLE_MAPS_API_KEY` (Places API (New)) in `.env`, then run
 
 ## What to look at (rubric map)
 
-**Relational (MariaDB)** — `sql/01_schema.sql`
+**Relational (MariaDB)** — `sql/01_schema.sql`, `sql/03_app_queries.sql`
 - 1:M, M:1, M:M with relationship attributes (`stall_dish.price`, `stall_tag.tagged_by`),
   recursive 1:M (`cuisine`), identifying 1:M (`preorder -> preorder_item`), composite FKs that
   encode business rules (`preorder_item(stall_id, dish_id) -> stall_dish`).
@@ -150,6 +159,10 @@ vs pre-aggregated document; geo, text, analytics and write throughput, with `EXP
 
 **Reliability** — `docs/backup-restore-drill.md`: `scripts/backup.py` with an empty-dump guard, a
 verified restore drill (run in CI on every push), binlog-based point-in-time recovery.
+
+**Security** — bcrypt-only password `CHECK`, parameterised queries only, React escaping of all
+user text, HttpOnly SameSite session cookie, databases bound to `127.0.0.1`, a database user with
+rights on its own database only.
 
 ## Data sources
 

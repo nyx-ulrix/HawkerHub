@@ -1,12 +1,22 @@
 """Cross-store reconciliation between `rating` (MariaDB) and `reviews` (MongoDB).
 
-Shared by the admin page (/admin/consistency) and the sweeper (worker/reconcile.py).
+Where this file sits: shared by the admin page (GET/POST /api/admin/consistency in app/admin.py)
+and the background sweeper (sweep() in worker/profile_rebuilder.py).
+
+Why it is needed: a review is written to two databases that cannot share one transaction
+(see the protocol in app/reviews.py). If the process dies between the two writes, one side is
+left without its partner. The write order makes sure only the harmless kinds of mismatch can
+happen; this module finds them and tidies them up.
 
 Failure predicates
   (a) a rating row whose review_doc_id names a document that does not exist
       (review insert failed after the SQL commit, or a delete died between stores);
   (b) a review document with no rating row: neither its rating_ref nor its
       (user_id, stall_id) pair matches a row.
+
+Repair: for (a) the rating (the score) is kept and only its dangling pointer is set to NULL;
+for (b) the document is deleted, because a review whose score MariaDB never accepted must not
+be shown.
 """
 
 from __future__ import annotations
@@ -21,6 +31,11 @@ CLEAR_DOC_ID = "UPDATE rating SET review_doc_id = NULL WHERE rating_id = %s"
 
 
 def find_orphans() -> dict:
+    """Both kinds of orphan, plus how many rows/documents were checked. Changes nothing.
+
+    Reads every rating row once and compares in Python using sets, so each check is one pass
+    instead of one query per row.
+    """
     db = mongo_db()
     with sql_conn() as conn, conn.cursor() as cur:
         cur.execute(RATINGS_WITH_DOC)
@@ -28,12 +43,13 @@ def find_orphans() -> dict:
         cur.execute(RATINGS_ALL)
         all_rows = cur.fetchall()
 
-    # (a) SQL -> Mongo
+    # (a) SQL -> Mongo: ask MongoDB which of the referenced _ids exist; the rest are dangling.
     wanted = [ObjectId(r["review_doc_id"]) for r in with_doc]
     present = {d["_id"] for d in db["reviews"].find({"_id": {"$in": wanted}}, {"_id": 1})}
     sql_orphans = [r for r in with_doc if ObjectId(r["review_doc_id"]) not in present]
 
-    # (b) Mongo -> SQL
+    # (b) Mongo -> SQL: a document is fine if either its rating_ref or its (user, stall) pair
+    # matches a rating row. Checking the pair too covers documents whose rating_ref was never set.
     by_id = {r["rating_id"] for r in all_rows}
     by_pair = {(r["user_id"], r["stall_id"]) for r in all_rows}
     mongo_orphans = [
@@ -46,7 +62,11 @@ def find_orphans() -> dict:
 
 
 def repair() -> dict:
-    """Delete orphan Mongo documents; clear review_doc_id on orphan SQL rows."""
+    """Delete orphan Mongo documents; clear review_doc_id on orphan SQL rows.
+
+    Returns the counts plus everything find_orphans() reported. Running it twice is harmless:
+    the second run finds nothing to fix.
+    """
     found = find_orphans()
     deleted = 0
     if found["mongo_orphans"]:

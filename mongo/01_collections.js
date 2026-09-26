@@ -1,7 +1,7 @@
 // ============================================================================
 //  HawkerHub — MongoDB 5.0 collections, validators and indexes
 //  Run with mongosh against the project database:
-//      docker compose exec -T mongodb mongosh hawkerhub < mongo/01_collections.js
+//      .localdb\mongosh\bin\mongosh "mongodb://127.0.0.1:27018/hawkerhub?directConnection=true" mongo/01_collections.js
 //  or `python etl/load.py --schema-only`, which applies the same definitions
 //  through PyMongo (mongo/schema.py). Aggregations: mongo/02_pipelines.js.
 //

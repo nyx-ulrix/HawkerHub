@@ -7,8 +7,10 @@ on:
 
 jobs:
   build:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 30
+    env:
+      HH_SECRET_KEY: ci-only-secret
     steps:
       - uses: actions/checkout@v5
 
@@ -17,19 +19,47 @@ jobs:
           python-version: "3.11"
           cache: pip
 
-      - name: Start MariaDB 11 and MongoDB 5.0 (docker-compose.yml)
-        run: docker compose up -d --wait
+      - uses: actions/setup-node@v5
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: web/package-lock.json
 
-      - name: Install dependencies
-        run: pip install -r requirements.txt
+      # Same versions and settings as scripts/localdb.py sets up on Windows (MariaDB 11.8 with the binary
+      # log on and a restricted app user; MongoDB 8.0 as a single-node replica set), on the same ports.
+      - name: Start MariaDB 11.8 and MongoDB 8.0
+        run: |
+          docker run -d --name mariadb -p 127.0.0.1:3307:3306 \
+            -e MARIADB_ROOT_PASSWORD=hawkerhub-root -e MARIADB_DATABASE=hawkerhub \
+            -e MARIADB_USER=hawkerhub -e MARIADB_PASSWORD=hawkerhub \
+            mariadb:11.8 --log-bin=mysql-bin --binlog-format=ROW --server-id=1 \
+            --character-set-server=utf8mb4 --collation-server=utf8mb4_unicode_ci
+          docker run -d --name mongodb -p 127.0.0.1:27018:27018 mongo:8.0 --port 27018 --replSet rs0 --bind_ip_all
+          for i in $(seq 60); do docker exec mariadb healthcheck.sh --connect --innodb_initialized && break; sleep 2; done
+
+      - name: Install MariaDB client and MongoDB database tools (used by scripts/backup.py)
+        run: |
+          sudo apt-get update -q && sudo apt-get install -y -q mariadb-client
+          curl -fsSLO https://fastdl.mongodb.org/tools/db/mongodb-database-tools-ubuntu2404-x86_64-100.19.0.deb
+          sudo apt-get install -y -q ./mongodb-database-tools-ubuntu2404-x86_64-100.19.0.deb
+
+      - name: Install Python dependencies and initiate the MongoDB replica set
+        run: |
+          pip install -r requirements.txt
+          python scripts/localdb.py replset
+
+      - name: Build the React frontend
+        run: |
+          npm ci --prefix web
+          npm --prefix web run build
 
       - name: Build both databases (schema, procedures, views, collections, NEA data)
         run: python etl/load.py --scale 0.3
 
       - name: Run the reference SQL and mongosh files
         run: |
-          docker compose exec -T mariadb mariadb -uhawkerhub -phawkerhub hawkerhub < sql/02_verification.sql > /dev/null
-          docker compose exec -T mongodb mongosh --quiet hawkerhub < mongo/02_pipelines.js > /dev/null
+          mariadb -h127.0.0.1 -P3307 -uhawkerhub -phawkerhub hawkerhub < sql/02_verification.sql > /dev/null
+          docker exec -i mongodb mongosh --quiet --port 27018 hawkerhub < mongo/02_pipelines.js > /dev/null
 
       - name: Integrity constraints and procedures
         run: python tests/test_constraints.py
@@ -40,7 +70,7 @@ jobs:
       - name: Change stream and reconciliation sweeper
         run: python tests/test_change_stream.py
 
-      - name: Web app smoke test
+      - name: API and web app
         run: python tests/test_app.py
 
       - name: Backup and restore drill
@@ -50,4 +80,6 @@ jobs:
 
       - name: Database logs
         if: failure()
-        run: docker compose logs --tail 200
+        run: |
+          docker logs --tail 100 mariadb
+          docker logs --tail 100 mongodb

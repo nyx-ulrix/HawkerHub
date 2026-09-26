@@ -2,7 +2,7 @@
 --  HawkerHub — verification queries (MariaDB 11)
 --  INF2003 Database Systems
 --
---  docker compose exec -T mariadb mariadb -uhawkerhub -phawkerhub hawkerhub < sql/02_verification.sql
+--  .localdb\mariadb\bin\mariadb -h127.0.0.1 -P3307 -uhawkerhub -phawkerhub hawkerhub < sql/02_verification.sql
 --
 --  Read-only checks to run after a build, a restore or a schema change. Nothing here writes data
 --  except the commented-out negative tests at the end, which are meant to FAIL — uncomment one at a

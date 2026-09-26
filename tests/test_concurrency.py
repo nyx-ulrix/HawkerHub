@@ -8,6 +8,10 @@ Part 2 - unsafe: the same race written as read-check-write in Python with no loc
          reads booked = 0, so every client inserts a preorder header; the CHECK constraint
          ck_slot_booked (booked BETWEEN 0 AND capacity) is the backstop that stops the seat count
          itself from exceeding capacity - but it cannot un-insert the phantom preorder rows.
+
+What it proves: a CHECK constraint alone is not enough for "last seat" logic; the row lock taken
+by SELECT ... FOR UPDATE inside the procedure is what keeps bookings and seat counts consistent.
+Uses two slots in the far future and deletes them (and their pre-orders) at the end.
 """
 
 from __future__ import annotations
@@ -25,10 +29,11 @@ import pymysql
 from hawkerhub.db import sql_conn
 
 N_CLIENTS = 8
-ER_SIGNAL, ER_CONSTRAINT_FAILED = 1644, 4025
+ER_SIGNAL, ER_CONSTRAINT_FAILED = 1644, 4025      # MariaDB: SIGNAL from a procedure, CHECK constraint failed
 
 
 def call(cur, proc: str, args: tuple):
+    """CALL proc(args..., @out) and return the OUT parameter."""
     cur.execute(f"CALL {proc}({','.join(['%s'] * len(args))}, @out)", args)
     while cur.nextset():
         pass
@@ -43,7 +48,7 @@ def race(worker) -> tuple[list, float]:
 
     def run(i):
         try:
-            barrier.wait()
+            barrier.wait()          # all threads wait here and start at the same moment, making the race real
             results[i] = worker(i)
         except Exception as exc:  # noqa: BLE001 - the whole point is to collect the failures
             results[i] = exc
@@ -58,6 +63,7 @@ def race(worker) -> tuple[list, float]:
 
 
 def main() -> None:
+    """Run the guarded race, then the unsafe race, and check the outcome of each."""
     conn = sql_conn(autocommit=True)
     cur = conn.cursor()
     cur.execute("SELECT sd.stall_id, sd.dish_id FROM stall_dish sd JOIN stall s ON s.stall_id = sd.stall_id "
@@ -74,6 +80,7 @@ def main() -> None:
         slots.append(safe_slot)
 
         def guarded(i):
+            """One client booking through the procedure, on its own connection."""
             with sql_conn(autocommit=True) as c, c.cursor() as k:
                 return call(k, "sp_book_preorder", (users[i], safe_slot, items))
 
@@ -100,6 +107,7 @@ def main() -> None:
         slots.append(unsafe_slot)
 
         def unsafe(i):
+            """One client doing check-then-write in Python with no lock (the bug being demonstrated)."""
             with sql_conn(autocommit=True) as c, c.cursor() as k:
                 k.execute("SELECT booked, capacity FROM collection_slot WHERE slot_id = %s", (unsafe_slot,))  # no FOR UPDATE
                 seen = k.fetchone()
@@ -111,6 +119,8 @@ def main() -> None:
                 k.execute("UPDATE collection_slot SET booked = booked + 1 WHERE slot_id = %s", (unsafe_slot,))
                 return "booked"
 
+        # Expected: all 8 insert a preorder, only the first seat UPDATE fits, the other 7 hit the
+        # CHECK, and 7 preorder rows are left without a seat ("phantoms").
         results, elapsed = race(unsafe)
         booked_ok = results.count("booked")
         check_hits = [r for r in results if isinstance(r, pymysql.MySQLError) and r.args[0] == ER_CONSTRAINT_FAILED and "ck_slot_booked" in str(r.args[1])]
@@ -127,7 +137,7 @@ def main() -> None:
               f"all {N_CLIENTS} saw booked = 0 and inserted a preorder; 1 UPDATE succeeded, {len(check_hits)} raised errno 4025 ck_slot_booked; "
               f"booked = {row['booked']} / {row['capacity']} (never oversold) but {phantom} phantom preorder rows were left behind")
         print("ALL CONCURRENCY CHECKS PASSED")
-    finally:
+    finally:            # clean up even if an assertion failed, so the next run starts from the same state
         if slots:
             marks = ",".join(["%s"] * len(slots))
             cur.execute(f"DELETE FROM preorder_item WHERE preorder_id IN (SELECT preorder_id FROM preorder WHERE slot_id IN ({marks}))", slots)
