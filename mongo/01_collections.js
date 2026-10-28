@@ -1,4 +1,4 @@
-// HawkerHub MongoDB 5.0 collections, validators and indexes.
+// HawkerHub MongoDB 8.0 collections, validators and indexes.
 // Run: .localdb\mongosh\bin\mongosh "mongodb://127.0.0.1:27018/hawkerhub?directConnection=true" mongo/01_collections.js
 //   or python etl/load.py --schema-only (same definitions via mongo/schema.py).
 
