@@ -26,6 +26,7 @@ original brief.
 ## Repository layout
 
 ```
+start.bat                   Windows double-click start: checks prerequisites, installs, sets up, runs
 run.py                      one launcher: setup, start, dev, build, load, test, backup
 app/                        Flask JSON API (routes.py public + member, admin.py, reviews.py cross-store writes)
 web/                        React + TypeScript frontend (src/pages/*, src/api.ts typed API client)
@@ -53,6 +54,11 @@ data/raw/                   NEA source files (Singapore Open Data Licence)
 ### 1. Prerequisites
 
 - Windows 10/11, **Python 3.11+** and **Node.js 20+** (for building the React frontend).
+- Ports 3307, 27018 and 5000 free, and internet for the first setup (database downloads, `npm install`).
+
+**Quick start:** double-click `start.bat` (or run `start.bat dev`). It checks Python and Node,
+installs the Python packages, runs the first-time setup if needed, then starts the site. The steps
+below are what it does, for running them by hand.
 
 ```bash
 git clone https://github.com/nyx-ulrix/HawkerHub.git

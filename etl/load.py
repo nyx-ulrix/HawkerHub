@@ -1,30 +1,8 @@
-"""Build both HawkerHub databases: schema, NEA data, generated community data, read models.
+"""Build both HawkerHub databases: schema, real NEA data, generated data (seed 42), read models.
 
     python etl/load.py                 # everything (drops and recreates all tables/collections)
     python etl/load.py --schema-only   # DDL + collections only
     python etl/load.py --scale 0.25    # a quarter of the stalls and ratings (faster runs)
-
-Real data (data/raw, from data.gov.sg, Singapore Open Data Licence):
-    nea_hawker_centre_closures.csv   centres: name, address, lat/long, stall counts, 2026 closure dates
-    nea_hawker_centres.geojson       centre GeoJSON features (MongoDB centre_geo)
-    weather_YYYY-MM-DD.json          NEA rainfall / temperature / humidity readings (weather_readings)
-
-Generated data (deterministic, seed 42): stalls (one per NEA food-stall count), cuisines, dishes,
-users, ratings + reviews, favourites, tags, collection slots and pre-orders. Rating scores are drawn
-with a grade-dependent offset so the hygiene-vs-sentiment question has a real signal to find.
-
-Loading order (each step needs the rows of the steps before it, because of foreign keys):
-    1. schema: sql/01_schema.sql (tables, views, procedures) and the MongoDB collections/validators
-    2. hawker centres and closures (parents of stalls)
-    3. reference data: cuisines, dishes, tags
-    4. stalls, their menus and grade history (need centres, cuisines, dishes)
-    5. users, then ratings + review documents (need users and stalls)
-    6. favourites, stall tags, collection slots and pre-orders
-    7. MongoDB reference data: centre GeoJSON and weather readings
-    8. read models built from all of the above: stall_profiles (MongoDB) and mv_stall_scores (MariaDB)
-
-Produces: a fully populated MariaDB `hawkerhub` database and MongoDB database, ready for the site,
-the tests and the benchmark.
 """
 
 from __future__ import annotations
@@ -53,9 +31,7 @@ from hawkerhub.db import mongo_db, sql_conn  # noqa: E402
 from mongo import schema as mongo_schema  # noqa: E402
 
 RAW = ROOT / "data" / "raw"
-# Every random choice below comes from one random.Random(SEED). The same seed gives the same stalls,
-# users and scores on every run, so figures in the report and benchmarks can be reproduced.
-SEED = 42
+SEED = 42                       # one random.Random(SEED) drives every choice, so runs are reproducible
 DEMO_PASSWORD = "hawker123"     # shared by every seed account (stored only as a bcrypt hash)
 
 # ------------------------------------------------------------------ reference data
@@ -146,12 +122,9 @@ TAGS = [("halal", "dietary"), ("vegetarian-option", "dietary"), ("no-pork-no-lar
 # cuisine -> weight for stall assignment (Singapore hawker mix)
 CUISINE_WEIGHTS = {20: 8, 6: 3, 7: 9, 8: 10, 9: 8, 10: 3, 19: 4, 2: 16, 13: 7, 11: 4, 12: 2, 4: 3, 5: 6, 14: 3,
                    15: 2, 16: 2, 17: 3, 18: 12}
-# How often each NEA hygiene grade is drawn (percent; almost every stall is A or B, as in real life).
+# hygiene grade mix in percent
 GRADE_WEIGHTS = {"A": 55, "B": 43, "C": 1.7, "D": 0.3}
-# Added to a stall's expected star score by grade. Without this, grades and scores would be
-# independent random numbers and the hygiene-vs-sentiment analysis could only ever find "no link".
-# With it, cleaner stalls score a little higher on average; the random noise in load_ratings
-# keeps the link realistic (visible in averages, not in every single review).
+# added to a stall's expected score by grade, so hygiene-vs-sentiment has a real signal
 GRADE_EFFECT = {"A": 0.35, "B": 0.0, "C": -0.6, "D": -1.2}
 
 CHINESE_OWNERS = ["Ah Hock", "Tian Tian", "Hai Kee", "Lian Kee", "Hong Kee", "Nam Sing", "Fatty", "Uncle Lim", "Ah Ma",
@@ -200,45 +173,39 @@ REPLIES = ["Thanks for the feedback, we've relayed it to the stall.", "Which sta
 
 
 def d(s: str) -> date | None:
-    """Parse an NEA dd/mm/yyyy date; anything else (blank, 'NA', 'TBC', ...) becomes None."""
-    s = (s or "").strip()
+    """Parse an NEA dd/mm/yyyy date; anything else ('NA', 'TBC', blank) becomes None."""
     try:
-        return datetime.strptime(s, "%d/%m/%Y").date()
-    except ValueError:          # 'NA', 'nil', 'TBC', free text
+        return datetime.strptime((s or "").strip(), "%d/%m/%Y").date()
+    except ValueError:
         return None
 
 
 def postal_of(address: str) -> str | None:
-    """Pull the 6-digit Singapore postal code out of a free-text address, if there is one."""
+    """The 6-digit postal code in an address, if any."""
     m = re.search(r"\b(\d{6})\b", address or "")
     return m.group(1) if m else None
 
 
 def norm(s: str) -> str:
-    """Lower-case a name and drop everything except letters and digits, for loose name matching."""
+    """Lower-case letters and digits only, for loose name matching."""
     return re.sub(r"[^a-z0-9]", "", (s or "").lower())
 
 
 def weighted(rng: random.Random, weights: dict):
-    """Pick one key of `weights` at random, with probability proportional to its value."""
-    keys = list(weights)
-    return rng.choices(keys, weights=[weights[k] for k in keys], k=1)[0]
+    """A random key of `weights`, with probability proportional to its value."""
+    return rng.choices(list(weights), weights=list(weights.values()), k=1)[0]
 
 
 def run_sql_script(cur, path: Path) -> int:
-    """Run a .sql file one statement at a time and return how many statements ran.
-
-    sqlparse splits the file correctly even inside procedure bodies, which contain their own ';'.
-    """
-    n = 0
-    for statement in sqlparse.split(path.read_text(encoding="utf-8")):
+    """Run a .sql file statement by statement (sqlparse handles ';' inside procedures); returns the count."""
+    statements = sqlparse.split(path.read_text(encoding="utf-8"))
+    for statement in statements:
         cur.execute(statement)
-        n += 1
-    return n
+    return len(statements)
 
 
 def chunks(seq, size):
-    """Yield the list in slices of `size`, so bulk inserts are sent in batches of a sensible size."""
+    """Slices of `size`, for batched inserts."""
     for i in range(0, len(seq), size):
         yield seq[i:i + size]
 
@@ -246,14 +213,8 @@ def chunks(seq, size):
 # ------------------------------------------------------------------ loading steps
 
 
-def load_centres(cur, rng) -> tuple[list[dict], list[dict]]:
-    """Load the real NEA hawker centres and their closure windows.
-
-    The closure CSV is the main source (name, address, coordinates, stall counts, closure dates).
-    The GeoJSON features are matched to those centres by postal code, then by name; an existing
-    centre that is only in the GeoJSON is added as well. Returns (centres with ids, geojson
-    features tagged with centre_id) for the later steps.
-    """
+def load_centres(cur) -> tuple[list[dict], list[dict]]:
+    """NEA centres and closures from the CSV, plus GeoJSON-only centres; returns (centres, (centre_id, feature))."""
     rows = list(csv.DictReader(open(RAW / "nea_hawker_centre_closures.csv", encoding="utf-8-sig")))
     geo = json.load(open(RAW / "nea_hawker_centres.geojson", encoding="utf-8"))["features"]
     centres, closures, skipped = [], [], 0
@@ -281,8 +242,7 @@ def load_centres(cur, rng) -> tuple[list[dict], list[dict]]:
         centres.append(c)
         for q in ("q1", "q2", "q3", "q4"):
             s, e = d(r[f"{q}_cleaningstartdate"]), d(r[f"{q}_cleaningenddate"])
-            # NEA end dates are inclusive; the table stores [starts_on, ends_on) with an exclusive
-            # end, so the day after is stored. Rows with a missing or unreadable date are skipped.
+            # NEA end dates are inclusive; the table's ends_on is exclusive
             if s and e:
                 closures.append((c, s, e + timedelta(days=1), "cleaning", (r[f"remarks_{q}"] or "").strip() or None))
         s, e = d(r["other_works_startdate"]), d(r["other_works_enddate"])
@@ -313,15 +273,14 @@ def load_centres(cur, rng) -> tuple[list[dict], list[dict]]:
           c["longitude"], c["latitude"], c["no_of_food_stalls"], c["no_of_market_stalls"], c["is_sheltered"],
           c["description"], c["photo_url"]) for c in centres],
     )
-    # executemany does not return the AUTO_INCREMENT ids, so read them back by the unique NEA reference.
+    # executemany does not return AUTO_INCREMENT ids, so read them back by NEA reference
     cur.execute("SELECT centre_id, nea_dataset_ref FROM hawker_centre")
     ids = {r["nea_dataset_ref"]: r["centre_id"] for r in cur.fetchall()}
     for c in centres:
         c["centre_id"] = ids[c["nea_dataset_ref"]]
 
     ok = rejected = 0
-    # Closures go through the same overlap-guarded procedure the admin page uses (not a plain INSERT).
-    # Any window in the NEA data that overlaps an earlier one for the same centre is rejected and counted.
+    # through the overlap-guarded procedure; overlapping NEA windows are rejected and counted
     for c, s, e, reason, remarks in closures:
         try:
             cur.callproc("sp_add_closure", (c["centre_id"], s, e, reason, remarks, 0))
@@ -335,11 +294,7 @@ def load_centres(cur, rng) -> tuple[list[dict], list[dict]]:
 
 
 def load_reference(cur) -> None:
-    """Insert the fixed cuisines, dishes and tags defined at the top of this file.
-
-    Cuisines are inserted without a parent first and the parents are set afterwards, so the
-    self-referencing foreign key (cuisine -> parent cuisine) never points at a missing row.
-    """
+    """Insert the fixed cuisines (parents set afterwards), dishes and tags."""
     cur.executemany("INSERT INTO cuisine (cuisine_id, parent_cuisine_id, name, region) VALUES (%s,%s,%s,%s)",
                     [(c[0], None, c[2], c[3]) for c in CUISINES])
     cur.executemany("UPDATE cuisine SET parent_cuisine_id = %s WHERE cuisine_id = %s",
@@ -351,8 +306,8 @@ def load_reference(cur) -> None:
 
 
 def stall_name(rng, cuisine_id: int, dish_name: str) -> str:
-    """Make a believable stall name: an owner name that suits the cuisine plus the signature dish."""
-    if cuisine_id in (2,):
+    """An owner name that suits the cuisine plus the signature dish."""
+    if cuisine_id == 2:
         owner = rng.choice(MALAY_OWNERS)
     elif cuisine_id in (11, 12, 13):
         owner = rng.choice(INDIAN_OWNERS)
@@ -365,13 +320,7 @@ def stall_name(rng, cuisine_id: int, dish_name: str) -> str:
 
 
 def load_stalls(cur, rng, centres, scale: float) -> list[dict]:
-    """Generate the stalls of every centre, with menus and hygiene grade history.
-
-    The number of stalls per centre is NEA's real food-stall count (times --scale). Each stall gets
-    a weighted-random cuisine and hygiene grade, demerit points that fit the grade, sometimes a
-    suspension (grade D, some C) and a hidden "quality" value that later drives its ratings.
-    Returns the stalls as dicts (with their new stall_id) for the rating and pre-order steps.
-    """
+    """Generate stalls (NEA food-stall count x scale per centre) with menus and grade history."""
     dishes_by_cuisine: dict[int, list[int]] = {}
     for i, (_n, _r, _d, cid, *_p) in enumerate(DISHES):
         dishes_by_cuisine.setdefault(cid, []).append(i)
@@ -379,7 +328,7 @@ def load_stalls(cur, rng, centres, scale: float) -> list[dict]:
     parent = {c[0]: c[1] for c in CUISINES}
 
     def menu_pool(cid):
-        """All dishes of this cuisine and of its parent cuisines (falls back to drinks & desserts)."""
+        """Dishes of this cuisine and its parents (else drinks & desserts)."""
         pool, cur_c = [], cid
         while cur_c:
             pool += dishes_by_cuisine.get(cur_c, [])
@@ -399,7 +348,7 @@ def load_stalls(cur, rng, centres, scale: float) -> list[dict]:
             demerits = {"A": rng.choice([0] * 17 + [4, 4, 6]), "B": rng.choice([4, 4, 6, 6, 6, 8, 10, 12]),
                         "C": rng.choice([10, 12, 12, 14, 16]), "D": rng.choice([16, 18, 20, 24])}[grade]
             awarded = today - timedelta(days=rng.randint(10, 400))
-            susp = None
+            susp = (None, None)
             if grade == "D" or (grade == "C" and rng.random() < 0.3):
                 s0 = today + timedelta(days=rng.randint(-20, 30))
                 susp = (s0, s0 + timedelta(days=rng.choice([14, 14, 28])))
@@ -409,7 +358,7 @@ def load_stalls(cur, rng, centres, scale: float) -> list[dict]:
                 "name": stall_name(rng, cid, DISHES[sig][0]),
                 "licence_no": f"NEA-HS-{c['centre_id']:03d}{i + 1:03d}",
                 "hygiene_grade": grade, "grade_awarded_on": awarded, "demerit_points": demerits,
-                "suspension_start": susp[0] if susp else None, "suspension_end": susp[1] if susp else None,
+                "suspension_start": susp[0], "suspension_end": susp[1],
                 "trade_type": "cooked_food",
                 "monthly_rental": round(rng.choice([rng.uniform(320, 1500), rng.uniform(1000, 4200)]), 2),
                 "tender_awarded_on": today - timedelta(days=rng.randint(200, 3600)),
@@ -432,7 +381,7 @@ def load_stalls(cur, rng, centres, scale: float) -> list[dict]:
         s["stall_id"] = ids[s["licence_no"]]
         s["available"] = []
         for di in s["menu"]:
-            lo, hi = DISHES[di][4], DISHES[di][5]
+            lo, hi = DISHES[di][4:6]
             # the signature dish is always available; about 1 in 20 other dishes is sold out
             available = 1 if di == s["signature"] or rng.random() > 0.05 else 0
             if available:
@@ -455,11 +404,7 @@ def load_stalls(cur, rng, centres, scale: float) -> list[dict]:
 
 
 def load_users(cur, rng, centres, n_users: int) -> list[dict]:
-    """Create the three demo accounts (fixed ids, one per role) plus random members up to n_users.
-
-    The fixed ids and emails let the tests and the docs refer to the demo accounts directly.
-    Random users get ids from the seeded generator (not uuid4), so they are the same on every run.
-    """
+    """Three fixed demo accounts (one per role) plus seeded random members up to n_users."""
     pw_hash = bcrypt.hashpw(DEMO_PASSWORD.encode(), bcrypt.gensalt(rounds=10)).decode()   # one hash, reused: seed users all share it
     users = [{"user_id": "11111111-1111-4111-8111-111111111111", "email": "demo@hawkerhub.sg", "display_name": "demo",
               "home_postal_code": "069184", "role": "member"},
@@ -489,10 +434,7 @@ def load_users(cur, rng, centres, n_users: int) -> list[dict]:
 
 
 def make_review(rng, stall, score, user_id, created, users) -> dict:
-    """Build one MongoDB review document for a rating: body text written from a template that
-    matches the score, some dish tags, a location near the stall, and sometimes photos, nested
-    replies (up to 3 levels deep) and an edit history. rating_ref is filled in by load_ratings.
-    """
+    """One review document for a rating; rating_ref is filled in by load_ratings."""
     dish_names = [DISHES[i][0] for i in stall["menu"]]
     dish = rng.choice(dish_names)
     body = rng.choice(REVIEW_TEMPLATES[score]).format(dish=dish.lower(), adj=rng.choice(ADJ[score]), side=rng.choice(SIDES), time=rng.choice(TIMES))
@@ -513,7 +455,7 @@ def make_review(rng, stall, score, user_id, created, users) -> dict:
                           "width": 1600, "height": 1200, "bytes": rng.randint(180_000, 900_000)} for k in range(1, rng.randint(2, 4))]
 
     def reply(depth):
-        """One reply; with some chance it gets its own reply, one level deeper."""
+        """One reply, sometimes with a nested reply (up to 3 levels)."""
         r = {"reply_id": ObjectId(), "user_id": rng.choice(users)["user_id"],
              "body": rng.choice(REPLIES).format(dish=dish.lower(), side=rng.choice(SIDES)),
              "created_at": created + timedelta(hours=rng.randint(1, 400)), "replies": []}
@@ -530,12 +472,7 @@ def make_review(rng, stall, score, user_id, created, users) -> dict:
 
 
 def load_ratings(cur, mdb, rng, stalls, users, scale: float) -> int:
-    """Generate ratings (MariaDB) and their review documents (MongoDB), linked both ways.
-
-    Write order is the same as in the app: the SQL rating row first, then the Mongo document.
-    The document's ObjectId is created in Python up front and stored in rating.review_doc_id; once
-    the rows exist, each document gets its rating_id in rating_ref. Returns the number of ratings.
-    """
+    """Ratings (MariaDB) first, then their review documents (MongoDB), linked both ways."""
     ratings, docs = [], []
     now = datetime.now()
     for s in stalls:
@@ -545,8 +482,7 @@ def load_ratings(cur, mdb, rng, stalls, users, scale: float) -> int:
             n = min(n, 3)
         raters = rng.sample(users, k=min(n, len(users)))    # distinct users: one rating per user per stall (UNIQUE)
         for u in raters:
-            # expected score = baseline 3.6 + the stall's hidden quality + its grade effect, plus
-            # per-review noise; then rounded and clamped to the 1..5 star range
+            # baseline + stall quality + grade effect + noise, clamped to 1..5
             mu = 3.6 + 0.6 * s["quality"] + GRADE_EFFECT[s["hygiene_grade"]] + rng.gauss(0, 0.9)
             score = max(1, min(5, int(round(mu))))
             created = now - timedelta(days=rng.randint(0, 730), minutes=rng.randint(0, 1440))
@@ -566,12 +502,8 @@ def load_ratings(cur, mdb, rng, stalls, users, scale: float) -> int:
 
 
 def load_social(cur, rng, stalls, users) -> None:
-    """Generate favourites and user-applied stall tags.
-
-    Favourites are collected in a set so the same (user, stall) pair is never inserted twice,
-    which the primary key would reject.
-    """
-    favs = set()
+    """Generate favourites and user-applied stall tags."""
+    favs = set()  # a set, so no (user, stall) pair repeats
     while len(favs) < min(6000, len(stalls) * 2):
         favs.add((rng.choice(users)["user_id"], rng.choice(stalls)["stall_id"]))
     cur.executemany("INSERT INTO favourite (user_id, stall_id) VALUES (%s,%s)", list(favs))
@@ -584,12 +516,7 @@ def load_social(cur, rng, stalls, users) -> None:
 
 
 def load_preorders(cur, rng, stalls, users) -> None:
-    """Create collection slots for 250 stalls (past and future days) and book pre-orders into them.
-
-    Slots and bookings go through the same stored procedures as the app (sp_add_slot,
-    sp_book_preorder, sp_cancel_preorder), so the seed data obeys the same capacity and overlap
-    rules. Bookings in the past are backdated and marked collected, no-show or cancelled.
-    """
+    """Slots for 250 stalls and pre-orders, through the app's stored procedures; past ones are settled."""
     active = [s for s in stalls if s["is_active"]]
     chosen = rng.sample(active, k=min(250, len(active)))
     slots = []
@@ -600,8 +527,7 @@ def load_preorders(cur, rng, stalls, users) -> None:
             for k in range(3):
                 opens, closes = base + timedelta(minutes=30 * k), base + timedelta(minutes=30 * (k + 1))
                 cur.callproc("sp_add_slot", (s["stall_id"], opens, closes, rng.randint(4, 12), 0))
-                # PyMySQL's callproc puts each argument in a session variable @_<proc>_<position>;
-                # position 4 is the OUT parameter, so this reads back the new slot_id.
+                # callproc stores args in @_<proc>_<n>; arg 4 is the OUT slot_id
                 cur.execute("SELECT @_sp_add_slot_4 AS slot_id")
                 slots.append((cur.fetchone()["slot_id"], s, opens))
     try:      # negative check: the overlap guard must reject a slot inside an existing one
@@ -611,8 +537,7 @@ def load_preorders(cur, rng, stalls, users) -> None:
         assert "overlaps" in str(exc), exc
 
     booked = cancelled = full = 0
-    # Book 1-3 orders into up to 900 random slots. A slot that is already full refuses the booking
-    # with 'Slot is full'; that is expected and counted, anything else is a real error.
+    # 1-3 orders into up to 900 random slots; 'Slot is full' is expected and counted
     for slot_id, s, opens in rng.sample(slots, k=min(900, len(slots))):
         for _ in range(rng.randint(1, 3)):
             items = [{"dish_id": di + 1, "quantity": rng.randint(1, 3)} for di in rng.sample(s["available"], k=min(len(s["available"]), rng.randint(1, 2)))]
@@ -641,9 +566,7 @@ def load_preorders(cur, rng, stalls, users) -> None:
 
 
 def load_mongo_reference(mdb, centre_features) -> None:
-    """Load the real NEA data kept only in MongoDB: centre GeoJSON features (centre_geo) and every
-    weather reading from data/raw/weather_*.json (weather_readings), each tagged with its station.
-    """
+    """Centre GeoJSON features (centre_geo) and weather readings from data/raw/weather_*.json."""
     now = datetime.now(timezone.utc)
     mdb["centre_geo"].insert_many([{"centre_id": cid, "type": "Feature", "geometry": f["geometry"], "properties": f["properties"],
                                     "ingested_at": now} for cid, f in centre_features])
@@ -670,7 +593,6 @@ def load_mongo_reference(mdb, centre_features) -> None:
 
 
 def main() -> None:
-    """Parse the options, then rebuild both databases in the order described at the top of this file."""
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--schema-only", action="store_true")
     ap.add_argument("--scale", type=float, default=1.0, help="fraction of stalls and ratings to generate")
@@ -690,9 +612,9 @@ def main() -> None:
         if args.schema_only:
             return
 
-        # Parents before children, and a commit after each group, so every foreign key finds its row.
+        # parents before children, committing after each group
         print("data:")
-        centres, features = load_centres(cur, rng)
+        centres, features = load_centres(cur)
         load_reference(cur)
         conn.commit()
         stalls = load_stalls(cur, rng, centres, args.scale)
@@ -705,9 +627,7 @@ def main() -> None:
         conn.commit()
         load_mongo_reference(mdb, features)
 
-        # Read models are copies built from the data above, so they come last:
-        # stall_profiles = one ready-to-show document per stall (MongoDB),
-        # mv_stall_scores = the leaderboard table refreshed from the live scores view (MariaDB).
+        # read models are built from everything above
         print("read models:")
         n = profiles.rebuild(None, db=mdb)
         print(f"  stall_profiles: {n} documents, {images.apply(mdb)} given centre photos, "

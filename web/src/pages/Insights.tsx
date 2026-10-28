@@ -1,18 +1,9 @@
-// Insights ("/insights" and "/insights/:section"): read-only reports built from database
-// queries, answering "does the crowd taste what the inspector sees?".
-//
-//   hygiene  GET /api/insights/hygiene   ratings per NEA grade (view v_hygiene_vs_sentiment)
-//   top      GET /api/insights/top       top 20 from the precomputed table mv_stall_scores;
-//                                        admins rebuild it with POST /api/insights/refresh
-//   centres  GET /api/insights/centres   best stall in each centre (RANK() window function)
-//   weather  GET /api/insights/weather   hourly NEA rainfall for one day (MongoDB aggregation)
+// Insights ("/insights" and "/insights/:section"): read-only reports.
 import { Link, useParams } from "react-router-dom";
 import * as api from "../api";
 import { Loaded, NotFound, Stars, Thumb, fmtDateTime, fmtDay, useApp, useLoad, useTitle } from "../ui";
 
-const Back = () => <p><Link to="/insights">← all insights</Link></p>;
-
-/** Picks the report from the :section part of the URL; no section = the index; unknown = 404. */
+/** Report by :section; none = the index, unknown = 404. */
 export default function Insights() {
   const { section } = useParams();
   const body = !section ? <Index /> : section === "hygiene" ? <Hygiene /> : section === "top" ? <Top />
@@ -22,12 +13,12 @@ export default function Insights() {
     <>
       <p className="kicker">insights</p>
       {body}
-      {section && <Back />}
+      {section && <p><Link to="/insights">← all insights</Link></p>}
     </>
   );
 }
 
-/** Menu of the four reports. Loads the weather report only to show its date on the card. */
+/** Menu of the reports; loads the weather report only for its date. */
 function Index() {
   useTitle("insights");
   const weather = useLoad(api.getWeather, []);
@@ -47,7 +38,6 @@ function Index() {
   );
 }
 
-/** Per grade: number of stalls and ratings, mean and median rating, mean demerit points. */
 function Hygiene() {
   useTitle("hygiene vs taste");
   const state = useLoad(api.getHygiene, []);
@@ -76,10 +66,7 @@ function Hygiene() {
   );
 }
 
-/**
- * Leaderboard. The list is a snapshot taken at `refreshed_at`, not live, so new reviews
- * only appear after a refresh. Admins get a button that rebuilds it and then reloads the list.
- */
+/** Leaderboard snapshot from `refreshed_at`; admins can rebuild it. */
 function Top() {
   useTitle("top rated stalls");
   const { user, run } = useApp();
@@ -120,7 +107,6 @@ function Top() {
   );
 }
 
-/** The top-ranked stall of each hawker centre. */
 function BestPerCentre() {
   useTitle("best stall per centre");
   const state = useLoad(api.getBestPerCentre, []);
@@ -150,7 +136,6 @@ function BestPerCentre() {
   );
 }
 
-/** Rainfall per hour for the one sample day in the loaded weather data. */
 function Weather() {
   useTitle("rain, hour by hour");
   const state = useLoad(api.getWeather, []);

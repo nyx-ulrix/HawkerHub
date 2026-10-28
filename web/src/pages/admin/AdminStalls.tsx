@@ -1,26 +1,17 @@
-// Admin pages for stalls: list and filter, create and edit, record hygiene grades,
-// manage a stall's menu, and add pre-order collection slots.
-//
-//   AdminStalls     "/admin/stalls"             GET /api/admin/stalls?q=, POST .../:id/deactivate
-//   AdminStallForm  "/admin/stalls/new", "/:id" GET/POST/PATCH /api/admin/stalls[/:id], POST .../:id/grade
-//   AdminMenu       "/admin/stalls/:id/menu"    GET .../:id/menu, PUT/DELETE .../:id/menu/:dish_id
-//   AdminSlots      "/admin/stalls/:id/slots"   GET/POST .../:id/slots (admins and stall owners)
-//
-// Only admins (and stall owners, for slots) may use these; the API checks the role and
-// answers 401/403 otherwise. Rules such as "no overlapping slots" or "demerits 0-24" are
-// enforced by stored procedures and CHECK constraints; the form limits here are for convenience.
-// After each save the page reloads its data from the server.
+// Admin stall pages: list, create/edit, hygiene grades, menu and collection slots.
+// The API checks roles and enforces the real rules; form limits are for convenience.
 import { useEffect, useState, type FormEvent } from "react";
 import { Link, useNavigate, useParams, useSearchParams } from "react-router-dom";
 import * as api from "../../api";
-import type { AdminStall, Cuisine, Grade, MenuItem, StallInput } from "../../types";
-import { Loaded, fmtDateTime, fmtDay, money, useApp, useLoad, useTitle } from "../../ui";
+import type { AdminStall, AdminStallDetail, Grade, MenuItem, StallInput } from "../../types";
+import { Loaded, fmtDateTime, fmtDay, money, useApp, useForm, useLoad, useTitle } from "../../ui";
+import { Kicker } from "./AdminMisc";
 
-// Allowed trade types. Copied from TRADE_TYPES in app/admin.py because the API does not serve the list.
+// Copy of TRADE_TYPES in the API, which does not serve the list.
 const TRADE_TYPES = ["cooked_food", "market_produce", "lock_up", "other"];
 const GRADES: Grade[] = ["A", "B", "C", "D"];
 
-/** All stalls (active and inactive) with a name filter kept in ?q=, and quick links to edit each one. */
+/** All stalls with a name filter kept in ?q=. */
 export function AdminStalls() {
   useTitle("admin — stalls");
   const { run } = useApp();
@@ -29,14 +20,13 @@ export function AdminStalls() {
   const [text, setText] = useState(q); // what is typed; `q` is the applied filter from the URL
   useEffect(() => { setText(q); }, [q]);
   const state = useLoad(() => api.adminStalls(q), [q]);
-  // Deactivate is a soft delete: the stall stays in the database (reviews and history keep
-  // their links) but is marked inactive. The list reloads to show the new status.
+  // Soft delete: the stall is only marked inactive.
   const deactivate = async (id: number, name: string) => {
     if (confirm(`Deactivate ${name}?`) && (await run(() => api.adminDeactivate(id), "Stall deactivated."))) state.reload();
   };
   return (
     <>
-      <p className="kicker"><Link to="/admin">admin</Link></p>
+      <Kicker />
       <h1>Stalls</h1>
       <form className="search" role="search" onSubmit={(e) => { e.preventDefault(); setParams(text.trim() ? { q: text.trim() } : {}); }}>
         <label>Name contains <input value={text} onChange={(e) => setText(e.target.value)} placeholder="name contains…" /></label>{" "}
@@ -69,31 +59,27 @@ export function AdminStalls() {
   );
 }
 
-/** What the stall form needs: the stall (null when creating), plus the centre and cuisine dropdown options. */
-type FormData = { stall: AdminStall | null; centres: { centre_id: number; name: string }[]; cuisines: Cuisine[]; grades?: { awarded_on: string; hygiene_grade: Grade; demerit_points: number; recorded_at?: string }[] };
+/** The stall form's data; `stall` is null when creating. */
+type FormData = Omit<AdminStallDetail, "stall"> & { stall: AdminStall | null };
 
-/**
- * One page for both "new stall" (/admin/stalls/new, no :id) and "edit stall"
- * (/admin/stalls/:id, which also shows the grade section and a deactivate button).
- */
+/** "New stall" (no :id) and "edit stall" (with grades and deactivate). */
 export function AdminStallForm() {
   const { id } = useParams();
   const state = useLoad<FormData>(async () => {
     if (id) return api.adminStall(id);
-    // New stall: nothing to load, but the dropdowns still need centres and cuisines.
-    // Fetch both at the same time with Promise.all.
+    // New stall: the dropdowns still need centres and cuisines.
     const [c, m] = await Promise.all([api.getCentres(), api.getMeta()]);
     return { stall: null, centres: c.centres, cuisines: m.cuisines };
   }, [id]);
   useTitle(`admin — ${state.data?.stall?.name ?? "new stall"}`);
   return (
     <>
-      <p className="kicker"><Link to="/admin">admin</Link> · <Link to="/admin/stalls">stalls</Link></p>
+      <Kicker> · <Link to="/admin/stalls">stalls</Link></Kicker>
       <Loaded state={state}>
         {(d) => (
           <>
             <h1>{d.stall?.name ?? "New stall"}</h1>
-            {/* Keyed on the saved stall: after a save and reload, the form remounts with the fresh values. */}
+            {/* keyed on the saved stall so a reload refills the form */}
             <StallFields key={d.stall ? JSON.stringify(d.stall) : "new"} d={d} onSaved={state.reload} />
             {d.stall && id && <GradeSection id={id} stall={d.stall} grades={d.grades} onSaved={state.reload} />}
           </>
@@ -103,20 +89,16 @@ export function AdminStallForm() {
   );
 }
 
-/**
- * The stall's editable fields. Creating POSTs and then opens the new stall's edit page;
- * editing PATCHes and reloads. Inputs hold strings; they are converted to numbers or null
- * (for "none" / blank) only when the form is submitted.
- */
+/** Stall fields. Inputs hold strings; blanks become null on submit. Creating opens the new stall. */
 function StallFields({ d, onSaved }: { d: FormData; onSaved: () => void }) {
   const { run } = useApp();
   const navigate = useNavigate();
   const s = d.stall;
-  // Start from the saved stall, or sensible defaults for a new one (first centre, active).
-  const [f, setF] = useState({
+  // New stall defaults: first centre, active.
+  const [f, setF, bind] = useForm({
     name: s?.name ?? "", unit_number: s?.unit_number ?? "", centre_id: String(s?.centre_id ?? d.centres[0]?.centre_id ?? ""),
-    cuisine_id: s?.cuisine_id ? String(s.cuisine_id) : "", trade_type: s?.trade_type ?? "",
-    monthly_rental: s?.monthly_rental !== null && s?.monthly_rental !== undefined ? String(s.monthly_rental) : "", is_active: s ? s.is_active : true,
+    cuisine_id: String(s?.cuisine_id || ""), trade_type: s?.trade_type ?? "",
+    monthly_rental: String(s?.monthly_rental ?? ""), is_active: s?.is_active ?? true,
   });
   const submit = async (e: FormEvent) => {
     e.preventDefault();
@@ -137,26 +119,26 @@ function StallFields({ d, onSaved }: { d: FormData; onSaved: () => void }) {
   };
   return (
     <form onSubmit={submit}>
-      <label>Name <input value={f.name} onChange={(e) => setF({ ...f, name: e.target.value })} required maxLength={150} /></label>
-      <label>Unit number <input value={f.unit_number} onChange={(e) => setF({ ...f, unit_number: e.target.value })} required maxLength={20} /></label>
+      <label>Name <input {...bind("name")} required maxLength={150} /></label>
+      <label>Unit number <input {...bind("unit_number")} required maxLength={20} /></label>
       <label>Centre{" "}
-        <select value={f.centre_id} onChange={(e) => setF({ ...f, centre_id: e.target.value })}>
+        <select {...bind("centre_id")}>
           {d.centres.map((c) => <option key={c.centre_id} value={c.centre_id}>{c.name}</option>)}
         </select>
       </label>
       <label>Cuisine{" "}
-        <select value={f.cuisine_id} onChange={(e) => setF({ ...f, cuisine_id: e.target.value })}>
+        <select {...bind("cuisine_id")}>
           <option value="">none</option>
           {d.cuisines.map((c) => <option key={c.cuisine_id} value={c.cuisine_id}>{c.breadcrumb || c.name}</option>)}
         </select>
       </label>
       <label>Trade type{" "}
-        <select value={f.trade_type} onChange={(e) => setF({ ...f, trade_type: e.target.value })}>
+        <select {...bind("trade_type")}>
           <option value="">none</option>
           {TRADE_TYPES.map((t) => <option key={t} value={t}>{t.replace("_", " ")}</option>)}
         </select>
       </label>
-      <label>Monthly rental <input type="number" step="0.01" min="0" value={f.monthly_rental} onChange={(e) => setF({ ...f, monthly_rental: e.target.value })} /></label>
+      <label>Monthly rental <input type="number" step="0.01" min="0" {...bind("monthly_rental")} /></label>
       <label><input type="checkbox" checked={f.is_active} onChange={(e) => setF({ ...f, is_active: e.target.checked })} /> active</label>
       <button>save</button>{" "}
       {s?.is_active && <button type="button" onClick={deactivate}>deactivate</button>}
@@ -164,18 +146,13 @@ function StallFields({ d, onSaved }: { d: FormData; onSaved: () => void }) {
   );
 }
 
-/**
- * Record a new NEA hygiene grade (POST .../grade, stored procedure sp_record_grade). The
- * procedure updates the stall's current grade and appends a row to stall_grade_history in
- * one transaction. The history is listed below the form.
- */
+/** Record a new NEA hygiene grade and list the grade history. */
 function GradeSection({ id, stall, grades, onSaved }: { id: string; stall: AdminStall; grades: FormData["grades"]; onSaved: () => void }) {
   const { run } = useApp();
-  const [g, setG] = useState({ hygiene_grade: "A" as Grade, demerit_points: "0", awarded_on: "" });
+  const [g, , bind] = useForm({ hygiene_grade: "A" as Grade, demerit_points: "0", awarded_on: "" });
   const submit = async (e: FormEvent) => {
     e.preventDefault();
-    const ok = await run(() => api.adminRecordGrade(id, { hygiene_grade: g.hygiene_grade, demerit_points: Number(g.demerit_points), awarded_on: g.awarded_on }), "Grade recorded.");
-    if (ok) onSaved();
+    if (await run(() => api.adminRecordGrade(id, { ...g, demerit_points: Number(g.demerit_points) }), "Grade recorded.")) onSaved();
   };
   return (
     <>
@@ -186,12 +163,12 @@ function GradeSection({ id, stall, grades, onSaved }: { id: string; stall: Admin
       </p>
       <form onSubmit={submit}>
         <label>Grade{" "}
-          <select value={g.hygiene_grade} onChange={(e) => setG({ ...g, hygiene_grade: e.target.value as Grade })}>
+          <select {...bind("hygiene_grade")}>
             {GRADES.map((x) => <option key={x}>{x}</option>)}
           </select>
         </label>
-        <label>Demerit points (0–24) <input type="number" min={0} max={24} value={g.demerit_points} onChange={(e) => setG({ ...g, demerit_points: e.target.value })} required /></label>
-        <label>Awarded on <input type="date" value={g.awarded_on} onChange={(e) => setG({ ...g, awarded_on: e.target.value })} required /></label>
+        <label>Demerit points (0–24) <input type="number" min={0} max={24} {...bind("demerit_points")} required /></label>
+        <label>Awarded on <input type="date" {...bind("awarded_on")} required /></label>
         <button>record</button>
       </form>
       {grades && grades.length > 0 && (
@@ -210,24 +187,21 @@ function GradeSection({ id, stall, grades, onSaved }: { id: string; stall: Admin
 }
 
 // ---- menu ----
-/**
- * A stall's menu: edit price / signature / available per row, remove rows, or add a dish
- * from the shared dish list. Adding a dish that is already on the menu just updates it (upsert).
- */
+/** A stall's menu: edit or remove rows, or add a dish (re-adding one updates it). */
 export function AdminMenu() {
   const { id = "" } = useParams();
   const { run } = useApp();
   const state = useLoad(() => api.adminMenu(id), [id]);
-  const [add, setAdd] = useState({ dish_id: "", price: "", is_signature: false, is_available: true });
+  const [add, setAdd, bind] = useForm({ dish_id: "", price: "", is_signature: false, is_available: true });
   useTitle(state.data && `admin — menu of ${state.data.stall.name}`);
   return (
     <>
-      <p className="kicker"><Link to="/admin">admin</Link> · <Link to="/admin/stalls">stalls</Link></p>
+      <Kicker> · <Link to="/admin/stalls">stalls</Link></Kicker>
       <Loaded state={state}>
         {({ stall, menu, dishes }) => {
           const addDish = async (e: FormEvent) => {
             e.preventDefault();
-            const dishId = Number(add.dish_id || dishes[0]?.dish_id);
+            const dishId = Number(add.dish_id || dishes[0]?.dish_id); // nothing picked = first option
             const ok = await run(() => api.adminSaveMenuItem(id, dishId, { price: Number(add.price), is_signature: add.is_signature, is_available: add.is_available }), "Menu updated.");
             if (ok) { setAdd({ ...add, price: "" }); state.reload(); }
           };
@@ -237,7 +211,7 @@ export function AdminMenu() {
               <table>
                 <thead><tr><th>Dish</th><th>Price</th><th>Signature</th><th>Available</th><th><span className="sr">actions</span></th></tr></thead>
                 <tbody>
-                  {/* The key includes the saved values, so each row resets its inputs after a reload. */}
+                  {/* key includes saved values so rows reset after a reload */}
                   {menu.map((m) => <MenuRow key={`${m.dish_id}-${m.price}-${m.is_signature}-${m.is_available}`} id={id} m={m} onChange={state.reload} />)}
                   {!menu.length && <tr><td colSpan={5}>No dishes on this menu yet.</td></tr>}
                 </tbody>
@@ -249,7 +223,7 @@ export function AdminMenu() {
                     {dishes.map((x) => <option key={x.dish_id} value={x.dish_id}>{x.name}</option>)}
                   </select>
                 </label>
-                <label>Price <input type="number" step="0.01" min="0.01" max="999.99" value={add.price} onChange={(e) => setAdd({ ...add, price: e.target.value })} required /></label>
+                <label>Price <input type="number" step="0.01" min="0.01" max="999.99" {...bind("price")} required /></label>
                 <label><input type="checkbox" checked={add.is_signature} onChange={(e) => setAdd({ ...add, is_signature: e.target.checked })} /> signature</label>
                 <label><input type="checkbox" checked={add.is_available} onChange={(e) => setAdd({ ...add, is_available: e.target.checked })} /> available</label>
                 <button>add</button>
@@ -263,7 +237,7 @@ export function AdminMenu() {
   );
 }
 
-/** One editable menu row. Changes stay local until "save" is clicked. */
+/** One editable menu row; changes stay local until "save". */
 function MenuRow({ id, m, onChange }: { id: string; m: MenuItem; onChange: () => void }) {
   const { run } = useApp();
   const [price, setPrice] = useState(String(m.price));
@@ -287,30 +261,25 @@ function MenuRow({ id, m, onChange }: { id: string; m: MenuItem; onChange: () =>
 }
 
 // ---- slots (admin and stall owners) ----
-/**
- * Add collection slots and list past and upcoming ones. The datetime-local inputs send
- * times with no time zone, which the API reads as Singapore time. Overlapping slots are
- * rejected by sp_add_slot, and its error message is shown as a toast.
- */
+/** Add and list collection slots. Times have no zone; the API reads them as Singapore time. */
 export function AdminSlots() {
   const { id = "" } = useParams();
   const { run } = useApp();
   const state = useLoad(() => api.adminSlots(id), [id]);
-  const [f, setF] = useState({ opens_at: "", closes_at: "", capacity: "8" });
+  const [f, , bind] = useForm({ opens_at: "", closes_at: "", capacity: "8" });
   useTitle("admin — collection slots");
   const submit = async (e: FormEvent) => {
     e.preventDefault();
-    const r = await run(() => api.adminAddSlot(id, { opens_at: f.opens_at, closes_at: f.closes_at, capacity: Number(f.capacity) }), (x) => `Slot #${x.slot_id} added.`);
-    if (r) state.reload();
+    if (await run(() => api.adminAddSlot(id, { ...f, capacity: Number(f.capacity) }), (x) => `Slot #${x.slot_id} added.`)) state.reload();
   };
   return (
     <>
-      <p className="kicker"><Link to="/admin">admin</Link> · <Link to={`/stalls/${id}`}>stall page</Link></p>
+      <Kicker> · <Link to={`/stalls/${id}`}>stall page</Link></Kicker>
       <h1>Collection slots</h1>
       <form onSubmit={submit}>
-        <label>Opens <input type="datetime-local" value={f.opens_at} onChange={(e) => setF({ ...f, opens_at: e.target.value })} required /></label>
-        <label>Closes <input type="datetime-local" value={f.closes_at} onChange={(e) => setF({ ...f, closes_at: e.target.value })} required /></label>
-        <label>Capacity <input type="number" min={1} value={f.capacity} onChange={(e) => setF({ ...f, capacity: e.target.value })} required /></label>
+        <label>Opens <input type="datetime-local" {...bind("opens_at")} required /></label>
+        <label>Closes <input type="datetime-local" {...bind("closes_at")} required /></label>
+        <label>Capacity <input type="number" min={1} {...bind("capacity")} required /></label>
         <button>add slot</button>
       </form>
       <Loaded state={state}>

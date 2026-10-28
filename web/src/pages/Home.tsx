@@ -1,23 +1,15 @@
-// Home page ("/"): find a stall by name, cuisine or grade, find stalls near a place,
-// and see which hawker centres are open today.
-//
-// Endpoints: GET /api/meta (cuisine list, totals), GET /api/centres (today's status),
-// GET /api/stalls (filtered search), GET /api/nearby (distance search).
-//
-// Key idea: the URL is the source of truth for both searches. Submitting a form only
-// changes the query string (?q=laksa&grade=A or ?address=...&radius=1000); the page then
-// reads the URL and fetches. So results can be bookmarked or shared, and the browser's
-// back and forward buttons move between earlier searches.
-import { useEffect, useRef, useState, type FormEvent } from "react";
+// Home page ("/"): stall search, near-me search and today's centres.
+// Both searches live in the URL, so results can be shared and back/forward works.
+import { useEffect, useRef, type FormEvent } from "react";
 import { Link, useSearchParams } from "react-router-dom";
 import * as api from "../api";
 import type { NearbyResult } from "../types";
-import { Loaded, SortTh, Stars, Thumb, fmtDay, money, useApp, useLoad, useTitle } from "../ui";
+import { Loaded, SortTh, Stars, Thumb, fmtDay, money, useApp, useForm, useLoad, useTitle } from "../ui";
 
-/** Search radii in metres; the API accepts only these values. */
-const RADII = ["500", "1000", "2000", "5000"];
+const RADII = ["500", "1000", "2000", "5000"]; // metres; the API accepts only these
+const STALL_KEYS = ["q", "cuisine", "grade", "open", "sort"];
 
-/** Decorative ink-blot graphic beside the heading. Hidden from screen readers. */
+/** Decorative ink blot beside the heading. */
 function Blot() {
   return (
     <svg className="blot" viewBox="0 0 200 200" aria-hidden="true">
@@ -27,42 +19,31 @@ function Blot() {
   );
 }
 
-/**
- * Gets the browser's location for "use my location".
- *
- * Privacy: the page URL only ever says ?near=me, never the coordinates, so a shared or
- * bookmarked link does not reveal where someone was. The browser is asked again each time
- * such a URL loads. The coordinates go straight to /api/nearby, and the heading shows the
- * server's label "your location" instead of numbers.
- * A cached position up to 5 minutes old is fine; give up after 15 seconds.
- */
+/** Browser location for "use my location". Coordinates never go in the page URL (only ?near=me). */
 function locate(): Promise<{ lat: string; lon: string }> {
   return new Promise((resolve, reject) => {
-    if (!navigator.geolocation) return reject(new Error("Location not available — type an address instead."));
+    const fail = () => reject(new Error("Location not available — type an address instead."));
+    if (!navigator.geolocation) return fail();
     navigator.geolocation.getCurrentPosition(
       (p) => resolve({ lat: p.coords.latitude.toFixed(6), lon: p.coords.longitude.toFixed(6) }),
-      () => reject(new Error("Location not available — type an address instead.")),
-      { maximumAge: 300_000, timeout: 15_000 },
+      fail,
+      { maximumAge: 300_000, timeout: 15_000 }, // accept a 5-minute-old fix; give up after 15 s
     );
   });
 }
 
-/** The home page: two search forms, their results, and today's centre list. */
 export default function Home() {
   useTitle("find a stall");
   const [params, setParams] = useSearchParams();
-  const p = (k: string) => params.get(k) ?? ""; // read one query parameter, "" if absent
+  const p = (k: string) => params.get(k) ?? ""; // one query param, "" if absent
   const { flash } = useApp();
 
   const meta = useLoad(api.getMeta, []);
   const centres = useLoad(api.getCentres, []);
 
-  // Stall search: ?q=&cuisine=&grade=&open=1&sort=
-  // An empty ?q= still counts as "searched": it browses the top 50 stalls.
-  // A near-me search (?address= or ?near=) takes priority, so only one result list shows.
-  const searched = ["q", "cuisine", "grade", "open", "sort"].some((k) => params.has(k)) && !params.has("address") && !params.has("near");
-  // One string that changes whenever any filter changes; useLoad refetches when it does.
-  const stallKey = searched ? ["q", "cuisine", "grade", "open", "sort"].map(p).join("|") : "";
+  // Stall search (?q=&cuisine=&grade=&open=1&sort=). Empty ?q= browses the top 50; near-me wins over it.
+  const searched = STALL_KEYS.some((k) => params.has(k)) && !params.has("address") && !params.has("near");
+  const stallKey = searched ? STALL_KEYS.map(p).join("|") : ""; // changes when any filter does
   const stalls = useLoad(
     () => (searched ? api.getStalls({ q: p("q"), cuisine: p("cuisine"), grade: p("grade"), open: p("open"), sort: p("sort") }) : Promise.resolve(null)),
     [stallKey],
@@ -73,22 +54,18 @@ export default function Home() {
   const near = useLoad<NearbyResult | null>(async () => {
     if (!nearKey) return null;
     const radius = p("radius") || "1000";
-    // Coordinates are fetched here, at load time, and passed only to the API call (see locate()).
-    // If location is refused, locate() rejects and <Loaded> shows its message.
+    // If location is refused, locate() rejects and <Loaded> shows the message.
     if (p("near") === "me") return api.getNearby({ ...(await locate()), radius });
     return api.getNearby({ address: p("address"), radius });
   }, [nearKey]);
 
-  // The form inputs are local state (so typing does not trigger a search), but they are
-  // refilled from the URL whenever it changes, so back/forward also restores the forms.
-  const [f, setF] = useState({ q: "", cuisine: "", grade: "", open: false, address: "", radius: "1000" });
+  // Form inputs are local state, refilled from the URL when it changes.
+  const [f, setF, bind] = useForm({ q: "", cuisine: "", grade: "", open: false, address: "", radius: "1000" });
   useEffect(() => {
     setF({ q: p("q"), cuisine: p("cuisine"), grade: p("grade"), open: p("open") === "1", address: p("address"), radius: p("radius") || "1000" });
   }, [params]);
 
-  // Scroll down to the results once per new search. The ref remembers the last search we
-  // scrolled for. The sort value (last part of stallKey) is cut off the key, so clicking a
-  // column header re-sorts without yanking the page.
+  // Scroll to the results once per new search; re-sorting (last part of stallKey) does not count.
   const scrolled = useRef("");
   const key = stallKey.replace(/\|[^|]*$/, "") + nearKey;
   const ready = (searched && stalls.data) || (nearKey && (near.data || near.error));
@@ -99,11 +76,10 @@ export default function Home() {
     }
   }, [key, ready]);
 
-  // Form handlers only write the URL. Replacing the whole query string also clears the
-  // other search's parameters, and the effects above do the fetching.
+  // Form handlers only write the URL; the loads above do the fetching.
   const findStall = (e: FormEvent) => {
     e.preventDefault();
-    const next: Record<string, string> = { q: f.q.trim() }; // always set q, even empty, so "search" with no text browses
+    const next: Record<string, string> = { q: f.q.trim() }; // q is always set so an empty search browses
     if (f.cuisine) next.cuisine = f.cuisine;
     if (f.grade) next.grade = f.grade;
     if (f.open) next.open = "1";
@@ -114,12 +90,10 @@ export default function Home() {
     if (!f.address.trim()) return flash("Type an address, MRT station or postal code — or use your location.", "error");
     setParams({ address: f.address.trim(), radius: f.radius });
   };
-  // Puts only "near=me" in the URL; the coordinates are looked up later by locate().
   const useMyLocation = () => setParams({ near: "me", radius: f.radius });
 
   const totals = meta.data?.totals;
-  // Highlight the sort the server says it used (it falls back to "rank" for unknown values).
-  const sort = stalls.data?.sort ?? (p("sort") || "rank");
+  const sort = stalls.data?.sort ?? (p("sort") || "rank"); // the sort the server actually used
 
   return (
     <>
@@ -135,18 +109,18 @@ export default function Home() {
       <div className="grid">
         <form className="search" onSubmit={findStall} role="search" aria-label="find a stall">
           <strong>find a stall</strong>
-          <label>Name / dish <input value={f.q} onChange={(e) => setF({ ...f, q: e.target.value })} placeholder="laksa, chicken rice…" /></label>
+          <label>Name / dish <input {...bind("q")} placeholder="laksa, chicken rice…" /></label>
           <label>Cuisine{" "}
-            <select value={f.cuisine} onChange={(e) => setF({ ...f, cuisine: e.target.value })}>
+            <select {...bind("cuisine")}>
               <option value="">any</option>
-              {/* Cuisines are a tree; indent child cuisines by their depth. */}
+              {/* indent child cuisines by depth */}
               {meta.data?.cuisines.map((c) => (
-                <option key={c.cuisine_id} value={c.cuisine_id}>{"   ".repeat(c.depth)}{c.name}</option>
+                <option key={c.cuisine_id} value={c.cuisine_id}>{"   ".repeat(c.depth)}{c.name}</option>
               ))}
             </select>
           </label>
           <label>Grade{" "}
-            <select value={f.grade} onChange={(e) => setF({ ...f, grade: e.target.value })}>
+            <select {...bind("grade")}>
               <option value="">any</option>
               {["A", "B", "C", "D"].map((g) => <option key={g}>{g}</option>)}
             </select>
@@ -157,9 +131,9 @@ export default function Home() {
 
         <form className="search" onSubmit={findNear} aria-label="stalls near me">
           <strong>near me</strong>
-          <label>Address, MRT or postal code <input value={f.address} onChange={(e) => setF({ ...f, address: e.target.value })} placeholder="Tanjong Pagar MRT, 069184…" size={26} /></label>
+          <label>Address, MRT or postal code <input {...bind("address")} placeholder="Tanjong Pagar MRT, 069184…" size={26} /></label>
           <label>Within{" "}
-            <select value={f.radius} onChange={(e) => setF({ ...f, radius: e.target.value })}>
+            <select {...bind("radius")}>
               {RADII.map((m) => <option key={m} value={m}>{m} m</option>)}
             </select>
           </label>
@@ -168,7 +142,6 @@ export default function Home() {
         </form>
       </div>
 
-      {/* Scroll target for new searches. */}
       <div id="results" />
       {searched && (
         <Loaded state={stalls}>
@@ -215,28 +188,27 @@ export default function Home() {
       )}
 
       {nearKey && (
-          <Loaded state={near}>
-            {(d) => d && (d.results.length ? (
-              <>
-                {/* origin.label is the typed address or "your location", never coordinates. */}
-                <h2>Within {d.radius} m of {d.origin.label}</h2>
-                <table>
-                  <thead><tr><th><span className="sr">photo</span></th><th>Stall</th><th>Centre</th><th>Grade</th><th>Distance</th></tr></thead>
-                  <tbody>
-                    {d.results.map((r) => (
-                      <tr key={r.stall_id}>
-                        <Thumb photo={r.photo} name={r.stall_name} />
-                        <td><Link to={`/stalls/${r.stall_id}`}>{r.stall_name}</Link></td>
-                        <td><Link to={`/centres/${r.centre_id}`}>{r.centre_name}</Link></td>
-                        <td>{r.hygiene_grade ?? "–"}</td>
-                        <td>{Math.round(r.metres).toLocaleString("en-SG")} m</td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </>
-            ) : <p>No stalls within {d.radius} m of {d.origin.label}. Try a wider radius.</p>)}
-          </Loaded>
+        <Loaded state={near}>
+          {(d) => d && (d.results.length ? (
+            <>
+              <h2>Within {d.radius} m of {d.origin.label}</h2>
+              <table>
+                <thead><tr><th><span className="sr">photo</span></th><th>Stall</th><th>Centre</th><th>Grade</th><th>Distance</th></tr></thead>
+                <tbody>
+                  {d.results.map((r) => (
+                    <tr key={r.stall_id}>
+                      <Thumb photo={r.photo} name={r.stall_name} />
+                      <td><Link to={`/stalls/${r.stall_id}`}>{r.stall_name}</Link></td>
+                      <td><Link to={`/centres/${r.centre_id}`}>{r.centre_name}</Link></td>
+                      <td>{r.hygiene_grade ?? "–"}</td>
+                      <td>{Math.round(r.metres).toLocaleString("en-SG")} m</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </>
+          ) : <p>No stalls within {d.radius} m of {d.origin.label}. Try a wider radius.</p>)}
+        </Loaded>
       )}
 
       <h2>Hawker centres today</h2>

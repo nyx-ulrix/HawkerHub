@@ -1,26 +1,12 @@
-"""Rebuild the denormalised `stall_profiles` documents.
+"""Rebuild the denormalised MongoDB `stall_profiles` (one per stall) from MariaDB and `reviews`.
 
-Where this file sits: between the two databases. It reads MariaDB and the MongoDB `reviews`
-collection and writes one MongoDB `stall_profiles` document per stall. The API reads those
-documents for photos, opening hours and top dishes (app/routes.py).
-
-"Denormalised" means the profile copies data that already lives elsewhere, so a page can be
-served from one document without joins. The price is that the copy must be refreshed when the
-originals change, which is what rebuild() does.
-
-One profile = SQL facts (stall, centre, cuisine, hygiene, menu) + MongoDB aggregates
-(Bayesian score, histogram, five most recent reviews). Used by the ETL for the initial
-build, by app/reviews.py right after a review is written, and by `worker/profile_rebuilder.py`
-on every change-stream event.
-
-`source_version` is a monotonic counter (the cluster time of the triggering event, or
-the wall clock for full rebuilds). A rebuild only replaces the document if its version
-is newer — an out-of-order event can never resurrect a stale profile.
-("Monotonic" = it only ever goes up, so a larger number always means a later change.)
+Each profile carries `source_version`; a rebuild only replaces a profile with an older version,
+so an out-of-order event can never bring back a stale one.
 """
 
 from __future__ import annotations
 
+import random
 import time
 from datetime import datetime, timezone
 
@@ -30,9 +16,7 @@ from pymongo.database import Database
 from hawkerhub.db import mongo_db, sql_conn
 from hawkerhub.pipelines import bayesian_scores
 
-# The SQL half of a profile. build_documents() appends a WHERE ... IN (...) when only some stalls
-# are rebuilt. These two queries serve the worker, not the website, so they live here rather than
-# in sql/03_app_queries.sql.
+# The SQL half of a profile; build_documents() adds a stall_id IN (...) filter when given ids.
 STALL_SQL = """
 SELECT s.stall_id, s.name, s.unit_number, s.is_active,
        h.centre_id, h.name AS centre_name, h.is_sheltered, h.latitude, h.longitude,
@@ -51,26 +35,21 @@ SELECT sd.stall_id, d.dish_id, d.name, sd.price, sd.is_signature
 
 
 def _to_date(d) -> datetime | None:
-    """A Python date as a midnight datetime: BSON has no date-only type, so PyMongo needs a datetime."""
+    """A date as a midnight datetime (BSON has no date-only type)."""
     return datetime(d.year, d.month, d.day) if d else None
 
 
 def build_documents(stall_ids: list[int] | None, version: int, db: Database | None = None) -> list[dict]:
-    """Assemble profile documents for the given stalls (all stalls when None).
-
-    Builds the documents in memory and returns them; it writes nothing (rebuild() does that).
-    Reads: stall, hawker_centre, cuisine, stall_dish, dish (MariaDB) and reviews (MongoDB).
-    """
+    """Profile documents for the given stalls (all when None); writes nothing."""
     db = mongo_db() if db is None else db
     where, params = "", ()
     if stall_ids:
-        # One %s per id; the ids themselves are still bind parameters.
         where = " WHERE s.stall_id IN (" + ",".join(["%s"] * len(stall_ids)) + ")"
         params = tuple(stall_ids)
     with sql_conn() as conn, conn.cursor() as cur:
         cur.execute(STALL_SQL + where, params)
         stalls = cur.fetchall()
-        # DISH_SQL already has a WHERE, so the same filter is added with AND on the sd alias.
+        # DISH_SQL already has a WHERE, so the filter joins with AND
         cur.execute(DISH_SQL + (where.replace(" WHERE s.stall_id", " AND sd.stall_id") if where else ""), params)
         dishes: dict[int, list] = {}
         for row in cur.fetchall():
@@ -78,10 +57,7 @@ def build_documents(stall_ids: list[int] | None, version: int, db: Database | No
 
     scores = {doc["_id"]: doc for doc in db["reviews"].aggregate(bayesian_scores(stall_ids))}
 
-    # Dish mentions and the five most recent reviews, per stall, in one pass each.
-    # The pipeline sorts newest first, gathers each stall's reviews into an array ($push keeps the
-    # sorted order) and keeps the first five. all_tags is the dish_tags list of every review, used
-    # below to count how often each dish is mentioned.
+    # Per stall: the five newest reviews, and every review's dish_tags to count dish mentions.
     ids = [s["stall_id"] for s in stalls]
     recent: dict[int, list] = {}
     mentions: dict[tuple[int, str], int] = {}
@@ -103,7 +79,7 @@ def build_documents(stall_ids: list[int] | None, version: int, db: Database | No
     docs = []
     for s in stalls:
         sc = scores.get(s["stall_id"])
-        # Top six dishes: signature dishes first, then the most mentioned in reviews, then the cheapest.
+        # top six: signature first, then most mentioned, then cheapest
         top = sorted(
             ({"dish_id": d["dish_id"], "name": d["name"], "price": float(d["price"]),
               "is_signature": bool(d["is_signature"]), "mentions": mentions.get((s["stall_id"], d["name"]), 0)}
@@ -120,12 +96,8 @@ def build_documents(stall_ids: list[int] | None, version: int, db: Database | No
             "hygiene": {"grade": s["hygiene_grade"], "demerit_points": s["demerit_points"],
                         "awarded_on": _to_date(s["grade_awarded_on"])} if s["hygiene_grade"] else None,
             "location": {"type": "Point", "coordinates": [float(s["longitude"]), float(s["latitude"])]},
-            "scores": {
-                "raw_mean": sc["raw_mean"] if sc else None,
-                "bayesian": sc["bayesian"] if sc else None,
-                "review_count": sc["review_count"] if sc else 0,
-                "histogram": sc["histogram"] if sc else {"5": 0, "4": 0, "3": 0, "2": 0, "1": 0},
-            },
+            "scores": {k: sc[k] for k in ("raw_mean", "bayesian", "review_count", "histogram")} if sc else
+                      {"raw_mean": None, "bayesian": None, "review_count": 0, "histogram": {"5": 0, "4": 0, "3": 0, "2": 0, "1": 0}},
             "top_dishes": top,
             "recent_reviews": recent.get(s["stall_id"], []),
             "refreshed_at": now,
@@ -136,63 +108,37 @@ def build_documents(stall_ids: list[int] | None, version: int, db: Database | No
 
 def rebuild(stall_ids: list[int] | None = None, version: int | None = None, db: Database | None = None,
             preserve: tuple[str, ...] = ("opening_hours", "description", "photos")) -> int:
-    """Rebuild profiles; keeps operator-edited fields (`preserve`) and refuses to go backwards in version.
-
-    Returns how many profile documents were inserted or changed. `version` defaults to the current
-    time in milliseconds; the change-stream worker passes the event's cluster time instead.
-    """
+    """Upsert profiles, keeping `preserve` fields and never going back in version; returns docs written."""
     db = mongo_db() if db is None else db
     version = version or int(time.time() * 1000)
     docs = build_documents(stall_ids, version, db)
     if not docs:
         return 0
-    ops = []
-    for d in docs:
-        set_fields = {k: v for k, v in d.items() if k != "_id"}
-        # Version guard: the filter only matches a profile whose stored version is OLDER than ours
-        # (or that has none yet). If a newer rebuild has already landed, nothing matches and this
-        # stale update does nothing.
-        # $set replaces only the computed fields, so opening_hours, description and photos (edited
-        # by hand or by hawkerhub/images.py) survive. $setOnInsert gives them a null value only
-        # when the profile is created for the first time.
-        ops.append(UpdateOne(
-            {"_id": d["_id"], "$or": [{"source_version": {"$lt": version}}, {"source_version": {"$exists": False}}]},
-            {"$set": set_fields, "$setOnInsert": {k: None for k in preserve}},
-            upsert=True,
-        ))
+    # Version guard: only a profile with an older (or no) source_version matches.
+    # $set leaves the preserved fields alone; $setOnInsert nulls them on a new profile.
+    ops = [UpdateOne(
+        {"_id": d["_id"], "$or": [{"source_version": {"$lt": version}}, {"source_version": {"$exists": False}}]},
+        {"$set": {k: v for k, v in d.items() if k != "_id"}, "$setOnInsert": {k: None for k in preserve}},
+        upsert=True,
+    ) for d in docs]
     try:
-        # ordered=False: one failed operation does not stop the others.
         result = db["stall_profiles"].bulk_write(ops, ordered=False)
-    except Exception as exc:  # duplicate-key on upsert race = a newer version already landed; that's fine
-        # Why a duplicate key: when the version filter does not match an existing profile, upsert
-        # tries to INSERT a new document with the same _id, and MongoDB refuses it (error E11000).
-        # That refusal is exactly the version guard doing its job, so it is not an error here.
+    except Exception as exc:
+        # E11000: the guard did not match a newer profile, so the upsert tried a duplicate insert
         if "E11000" not in str(exc):
             raise
         return 0
     return result.upserted_count + result.modified_count
 
 
-# ---- opening hours ------------------------------------------------------------------------------
-# Opening hours are stored in the profile as {"mon": [["06:30", "14:00"]], ..., "sun": []}: a list
-# of open windows per day, empty on a rest day. The source data has no hours, so they are
-# generated from a few typical hawker patterns.
+# Opening hours: {"mon": [["06:30", "14:00"]], ..., "sun": []}, empty on a rest day; generated.
 DAYS = ("mon", "tue", "wed", "thu", "fri", "sat", "sun")  # same order as datetime.weekday() 0..6
 _PATTERNS = [[("06:30", "14:00")], [("10:30", "15:00")], [("16:00", "22:30")], [("08:00", "20:00")],
              [("07:00", "11:00"), ("17:00", "21:00")], [("11:00", "14:30"), ("17:30", "21:30")]]
 
 
 def seed_opening_hours(db: Database | None = None, only_missing: bool = True) -> int:
-    """Deterministic weekly hours per stall (stall_id decides the pattern and the rest day).
-
-    Seeding the random generator with the stall_id means a reload gives every stall the same
-    hours as before. only_missing=True leaves hours that were already set (or edited) alone.
-    Returns how many profiles were updated.
-    """
-    import random
-
-    from pymongo import UpdateOne
-
+    """Generated weekly hours per stall, the same on every run (seeded by stall_id); returns updates."""
     db = mongo_db() if db is None else db
     query = {"opening_hours": None} if only_missing else {}
     ops = []
@@ -206,13 +152,9 @@ def seed_opening_hours(db: Database | None = None, only_missing: bool = True) ->
 
 
 def is_open_now(hours: dict | None, now: datetime) -> bool | None:
-    """True/False from the weekly table, None when hours are unknown.
-
-    `now` should be Singapore time (the API passes datetime.now(SGT)).
-    """
+    """Open at `now` (Singapore time) per the weekly table; None when hours are unknown."""
     if not hours:
         return None
-    # "HH:MM" strings with leading zeros sort the same way as the times they stand for,
-    # so plain string comparison is enough. The closing time itself counts as closed.
+    # zero-padded "HH:MM" strings compare like times; the closing minute counts as closed
     hhmm = now.strftime("%H:%M")
     return any(a <= hhmm < b for a, b in hours.get(DAYS[now.weekday()], []))

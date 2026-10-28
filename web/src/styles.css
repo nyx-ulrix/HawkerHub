@@ -1,17 +1,6 @@
-/* HawkerHub stylesheet (imported once in main.tsx; plain CSS, no framework).
-
-   Visual language, in short:
-   - Warm paper background (off-white) and charcoal "ink" text, like a printed food guide.
-   - The page itself is monochrome. It has no brand colours; the only colour on screen
-     comes from the content, i.e. the stall and centre photos.
-   - Photos are slightly desaturated so a page of thumbnails stays calm; full colour
-     returns on hover.
-   - Headings are wide-spaced capitals in a heavy display face; body text is a plain grotesque.
-   - Key numbers sit in "signal" chips: small cards with one big value and a tiny label.
-   - Sharp corners and thin 1px rules everywhere, no rounded boxes or shadows (toasts excepted).
-   Every colour is a variable in :root, so the palette can be changed in one place. */
+/* HawkerHub styles: monochrome paper and ink; the only colour comes from photos. */
 :root {
-  /* paper = backgrounds, ink = text and emphasis, mute = secondary text, line = hairline borders */
+  /* paper = background, ink = text, mute = secondary text, line = hairline borders */
   --paper: #F2F0EC; --paper-2: #E9E6E0; --ink: #161616; --ink-2: #4A4845; --mute: #8B8884;
   --line: #D9D5CE; --card: #F7F5F1;
   --display: "Archivo Black", "Arial Black", Impact, "Helvetica Neue", sans-serif;
@@ -23,9 +12,7 @@ body { margin: 0; font: 14px/1.5 var(--grot); color: var(--ink); background: var
 a { color: var(--ink); text-decoration: none; border-bottom: 1px solid var(--line); }
 a:hover { border-bottom-color: var(--ink); }
 
-/* Links are ink-coloured with a faint underline that darkens on hover (no blue links). */
-
-/* ---- chrome: header nav, main column (max 1180px) and footer ---- */
+/* ---- header nav, main column and footer ---- */
 header { padding: 1.1em 1.4em .9em; border-bottom: 1px solid var(--line); }
 nav { display: flex; align-items: baseline; gap: 1.4em; flex-wrap: wrap; max-width: 1180px; margin: 0 auto; }
 nav a { border: 0; font-size: .74em; letter-spacing: .18em; text-transform: uppercase; color: var(--ink-2); }
@@ -37,8 +24,7 @@ main { max-width: 1180px; margin: 1.6em auto 3em; padding: 0 1.4em; }
 footer { max-width: 1180px; margin: 0 auto; padding: 2em 1.4em 3em; border-top: 1px solid var(--line); color: var(--mute); font-size: .78em; letter-spacing: .04em; }
 footer em { font-style: normal; color: var(--ink-2); }
 
-/* ---- type: tracked uppercase display headings; .kicker is the small label above an h1,
-   .lede the larger intro paragraph ---- */
+/* ---- type: .kicker is the label above an h1, .lede the intro paragraph ---- */
 h1, h2, h3 { font-family: var(--display); font-weight: 400; letter-spacing: .12em; text-transform: uppercase; margin: 1.6em 0 .5em; line-height: 1.1; }
 h1 { font-size: 1.9em; margin-top: .2em; letter-spacing: .08em; }
 h2 { font-size: .95em; padding-bottom: .4em; border-bottom: 1px solid var(--line); }
@@ -51,18 +37,13 @@ code { font-size: .82em; color: var(--ink-2); }
 .lede em { font-style: normal; color: var(--ink); }
 .kicker { font-size: .68em; letter-spacing: .24em; text-transform: uppercase; color: var(--mute); margin: 0 0 .3em; }
 
-/* ---- cards & grid: .grid wraps side-by-side boxes, .cols two content columns (stall page) ---- */
+/* ---- layout: .grid side-by-side boxes, .cols two content columns ---- */
 .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 1em; margin: 1em 0 1.6em; }
-.card { background: var(--card); border: 1px solid var(--line); padding: 1em 1.1em 1.1em; }
-.card h2, .card h3 { margin-top: 0; }
-.card .label { font-size: .66em; letter-spacing: .22em; text-transform: uppercase; color: var(--mute); margin-bottom: .6em; }
 .cols { display: flex; gap: 1.2em; flex-wrap: wrap; align-items: flex-start; }
 .cols > section { flex: 1 1 380px; background: var(--card); border: 1px solid var(--line); padding: .3em 1.1em 1em; }
 .cols > section > h2:first-child { margin-top: .6em; }
 
-/* Signal chips: a row of small cards, each one big number (grade, rating, price) with a
-   tiny caption. `.signal.ink` inverts to charcoal to highlight the most important one.
-   .tag is an outlined pill for stall tags and dish names; .blot is the home page ink-blot graphic. */
+/* Signal chips: one big number with a caption; .ink inverts the key one. */
 .signals { display: flex; flex-wrap: wrap; gap: .6em; margin: .8em 0 1.2em; }
 .signal { min-width: 7.5em; padding: .6em .8em .5em; border: 1px solid var(--line); background: var(--card); }
 .signal b { display: block; font-family: var(--display); font-size: 1.35em; letter-spacing: .04em; line-height: 1; margin-bottom: .25em; }
@@ -72,10 +53,7 @@ code { font-size: .82em; color: var(--ink-2); }
 .tag { display: inline-block; font-size: .7em; letter-spacing: .1em; text-transform: lowercase; border: 1px solid var(--ink); padding: .1em .55em; margin: 0 .3em .3em 0; }
 .blot { width: 150px; height: auto; float: right; margin: -0.5em 0 .5em 1.5em; opacity: .92; }
 
-/* ---- imagery: photos are the only colour on the page. filter: saturate(<1) mutes them a
-   little so they sit quietly on the paper; thumbnails and gallery images regain full colour
-   on hover. The same section holds stars, sortable headers (arrow on the active column),
-   opening hours, badges and the insight card links. ---- */
+/* ---- photos (muted until hover), stars, sort headers, hours, badges, card links ---- */
 .hero { margin: 0 0 1em; max-width: 720px; }
 .hero img { display: block; width: 100%; max-height: 340px; object-fit: cover; filter: saturate(.75) contrast(1.08); border: 1px solid var(--line); }
 .hero figcaption { font-size: .68em; letter-spacing: .12em; text-transform: uppercase; color: var(--mute); margin-top: .4em; }
@@ -95,7 +73,7 @@ th a { border: 0; } th a.on::after { content: " ↓"; }
 .gallery a { border: 0; } .gallery img { width: 110px; height: 80px; object-fit: cover; border: 1px solid var(--line); filter: saturate(.75); }
 .gallery img:hover { filter: none; }
 
-/* ---- tables: hairline rows, small caps headers underlined in ink, row highlight on hover ---- */
+/* ---- tables ---- */
 table { border-collapse: collapse; width: 100%; margin: .5em 0 1.4em; font-size: .9em; }
 th, td { border-bottom: 1px solid var(--line); padding: .45em .55em; text-align: left; vertical-align: top; }
 th { font-weight: 500; font-size: .68em; letter-spacing: .18em; text-transform: uppercase; color: var(--mute); border-bottom: 1px solid var(--ink); }
@@ -103,11 +81,10 @@ tr:hover td { background: var(--paper-2); }
 td a { border-bottom-color: transparent; }
 td a:hover { border-bottom-color: var(--ink); }
 
-/* ---- forms: square inputs on paper; buttons are solid ink and invert on hover.
-   type="button" (secondary actions) starts outlined instead. ---- */
+/* ---- forms: buttons are solid ink; type="button" ones start outlined ---- */
 form { margin: .6em 0 1em; }
 form label { display: block; margin: .45em 0; font-size: .8em; letter-spacing: .06em; color: var(--ink-2); }
-form .inline, label.inline { display: inline-block; margin-right: .8em; }
+label.inline { display: inline-block; margin-right: .8em; }
 form.inline { display: inline; margin: 0; }
 form.search { background: var(--card); border: 1px solid var(--line); padding: .9em 1.1em .6em; margin: 0; }
 form.search label { display: inline-block; margin: .2em 1em .5em 0; }
@@ -124,16 +101,13 @@ button { background: var(--ink); color: var(--paper); border: 1px solid var(--in
 button:hover { background: var(--paper); color: var(--ink); }
 button[type=button] { background: var(--paper); color: var(--ink); }
 
-/* ---- status & feedback: no red or green. Errors are inverted (ink box), and open/closed
-   is shown with a filled or hollow dot plus a dotted underline, so it does not rely on colour. ---- */
+/* ---- status: no red or green; errors are inverted, open/closed use dots ---- */
 .flash { padding: .6em .9em; margin: .6em 0; border: 1px solid var(--ink); font-size: .85em; letter-spacing: .03em; }
-.flash.ok { border-style: solid; }
 .flash.error { background: var(--ink); color: var(--paper); }
 .open { color: var(--ink); } .closed { color: var(--ink); text-decoration: underline; text-decoration-style: dotted; text-underline-offset: 3px; }
 .open::before { content: "● "; } .closed::before { content: "○ "; }
 
-/* ---- reviews: each review is a card; nested replies get an ink left border, and because
-   each reply sits inside its parent the borders stack up into visible thread depth ---- */
+/* ---- reviews: nested replies stack their left borders ---- */
 .review { border: 1px solid var(--line); background: var(--card); padding: .8em 1em; margin: .7em 0; }
 .review p:first-child { margin-top: 0; }
 .reply { border-left: 2px solid var(--ink); padding-left: .8em; margin-top: .6em; }
@@ -141,8 +115,8 @@ button[type=button] { background: var(--paper); color: var(--ink); }
 .pager a { margin: 0 1em; }
 details summary { cursor: pointer; font-size: .8em; color: var(--mute); }
 
-/* ---- app widgets: toasts, link-style buttons, disabled state, small layout helpers ---- */
-/* .sr = screen-reader only: hidden visually but still read aloud (used for icon-only column headers). */
+/* ---- widgets: toasts, link buttons, layout helpers ---- */
+/* .sr = screen-reader only */
 .sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 .toasts { position: fixed; right: 1em; bottom: 1em; z-index: 10; display: flex; flex-direction: column; gap: .5em; max-width: min(26em, calc(100vw - 2em)); }
 .toasts .flash { margin: 0; background: var(--card); display: flex; gap: .8em; align-items: flex-start; justify-content: space-between; box-shadow: 0 6px 20px rgba(22,22,22,.12); }
@@ -165,8 +139,7 @@ td.actions button { padding: .25em .6em; }
 tfoot td { border-bottom: 0; }
 input, select, textarea { max-width: 100%; }
 
-/* ---- phones: smaller headings, single-column grids, and wide tables scroll sideways
-   inside themselves instead of stretching the page ---- */
+/* ---- phones: single column; wide tables scroll sideways ---- */
 @media (max-width: 640px) {
   h1 { font-size: 1.4em; }
   main { padding: 0 1em; }

@@ -1,15 +1,6 @@
-"""MongoDB collection definitions, applied through PyMongo.
+"""MongoDB collections, $jsonSchema validators and indexes, applied through PyMongo.
 
-Where this file sits: run once when the databases are set up (by the loader), before any data is
-inserted. It creates the four collections, their validators and their indexes.
-
-`mongo/01_collections.js` is the same definition as a mongosh script (for running by hand
-and for the report). Keep the two in step.
-
-MongoDB does not need a schema, but these collections have one anyway: a `$jsonSchema`
-validator makes the server reject a document with a missing field or a wrong type, much like
-NOT NULL and CHECK constraints in SQL. The fields that vary a lot (replies, photos, opening
-hours) are left loosely typed, which is why they live in MongoDB in the first place.
+`mongo/01_collections.js` is the same definition for mongosh; keep the two in step.
 """
 
 from __future__ import annotations
@@ -17,9 +8,7 @@ from __future__ import annotations
 from pymongo import ASCENDING, DESCENDING, GEOSPHERE, TEXT
 from pymongo.database import Database
 
-# One review: the text half of a rating (MariaDB `rating` holds the score). user_id is the
-# app_user UUID; rating_ref is the rating row's id (see app/reviews.py). "source" separates reviews
-# written on the site ("user") from the bulk-loaded sample reviews ("import").
+# The text half of a rating; rating_ref = rating.rating_id, source = "user" (site) or "import" (seed).
 REVIEW_SCHEMA = {
     "bsonType": "object",
     "required": ["stall_id", "user_id", "score", "body", "source", "created_at"],
@@ -87,31 +76,26 @@ COLLECTIONS = ("reviews", "stall_profiles", "weather_readings", "centre_geo")
 
 
 def apply(db: Database) -> None:
-    """Drop and recreate the four collections with validators and indexes.
-
-    Destructive: every existing document in these collections is deleted. Meant for a fresh load.
-    """
+    """Drop and recreate the collections with validators and indexes (deletes all their data)."""
     for name in COLLECTIONS:
         db.drop_collection(name)
 
     db.create_collection("reviews", validator={"$jsonSchema": REVIEW_SCHEMA}, validationLevel="strict")
     reviews = db["reviews"]
-    # A stall's reviews, newest first: the paged review list on a stall page.
+    # a stall's reviews, newest first
     reviews.create_index([("stall_id", ASCENDING), ("created_at", DESCENDING)], name="ix_stall_recent")
-    # One site review per user per stall, the same rule as UNIQUE (user_id, stall_id) on `rating`.
-    # "Partial": it only applies to source = "user", so imported sample reviews are not limited.
+    # one site review per user per stall, like UNIQUE (user_id, stall_id) on `rating`; imports exempt
     reviews.create_index(
         [("user_id", ASCENDING), ("stall_id", ASCENDING)],
         name="uq_user_stall_user_source", unique=True, partialFilterExpression={"source": "user"},
     )
-    # Full-text search over reviews; weights make a match in the title count most.
+    # full-text search; a title match counts most
     reviews.create_index(
         [("title", TEXT), ("body", TEXT), ("dish_tags", TEXT)],
         name="ix_text", weights={"title": 5, "dish_tags": 3, "body": 1}, default_language="english",
         language_override="text_language",  # `language` is the UI locale (en/zh/ms), not a stemmer name
     )
     reviews.create_index([("location", GEOSPHERE)], name="ix_geo")
-    # sparse: documents without a rating_ref are left out of the index.
     reviews.create_index([("rating_ref", ASCENDING)], name="ix_rating_ref", sparse=True)
 
     db.create_collection("stall_profiles", validator={"$jsonSchema": PROFILE_SCHEMA})
@@ -122,8 +106,7 @@ def apply(db: Database) -> None:
     profiles.create_index([("hygiene.grade", ASCENDING)], name="ix_grade")
     profiles.create_index([("name", TEXT), ("top_dishes.name", TEXT)], name="ix_text", weights={"name": 5, "top_dishes.name": 2})
 
-    # A time-series collection: MongoDB stores readings grouped by station and time, which is
-    # compact and fast for "per hour" rollups. Readings older than a year expire automatically.
+    # time-series collection; readings expire after a year
     db.create_collection(
         "weather_readings",
         timeseries={"timeField": "ts", "metaField": "station", "granularity": "minutes"},

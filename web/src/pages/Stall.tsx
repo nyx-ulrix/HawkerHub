@@ -1,36 +1,24 @@
-// Stall page ("/stalls/:id"): details, menu, opening hours, hygiene record, and reviews
-// with threaded replies. Logged-in members can also favourite, tag, review and reply.
-//
-// Endpoints: GET /api/stalls/:id, GET /api/stalls/:id/reviews?page=, GET /api/meta (tags),
-// POST /api/stalls/:id/review, POST /api/reviews/:oid/replies, DELETE /api/reviews/:oid,
-// PUT/DELETE /api/stalls/:id/favourite, POST /api/stalls/:id/tags.
-//
-// Scores are stored in MariaDB and review text in MongoDB; the API joins them, so this page
-// just sees one Review object. After any write the page reloads from the server rather than
-// updating local state by hand (no optimistic updates), so averages and counts stay correct.
+// Stall page ("/stalls/:id"): details, menu, hours, hygiene record and threaded reviews.
+// Members can also favourite, tag, review and reply; every write reloads from the server.
 import { useState, type FormEvent } from "react";
 import { Link, useParams, useSearchParams } from "react-router-dom";
 import * as api from "../api";
-import type { Day, MenuItem, Reply, Review, StallDetail } from "../types";
+import type { Day, MenuItem, Reply, Review, StallDetail, Tag } from "../types";
 import { Hero, Loaded, Stars, fmtDay, money, scoreStars, useApp, useLoad, useTitle } from "../ui";
 
-/** Display order for the opening-hours table; matches the keys of StallDetail.hours. */
 const DAYS: Day[] = ["mon", "tue", "wed", "thu", "fri", "sat", "sun"];
 
-/** The stall page. The review page number comes from ?page= so it survives a refresh. */
 export default function Stall() {
   const { id = "" } = useParams();
   const [params] = useSearchParams();
-  const page = Math.max(1, Number(params.get("page")) || 1); // bad or missing ?page= means page 1
+  const page = Math.max(1, Number(params.get("page")) || 1); // bad or missing ?page= means 1
   const { user } = useApp();
 
-  // user_id is a dependency because some fields depend on who is asking
-  // (is_favourite, my_review, can_delete), so logging in or out refetches.
+  // Some fields depend on who is asking, so logging in or out refetches.
   const stall = useLoad(() => api.getStall(id), [id, user?.user_id]);
   const reviews = useLoad(() => api.getReviews(id, page), [id, page, user?.user_id]);
-  // Tag choices are only needed by the member tools, so skip the call for visitors.
+  // Tag choices are only for members.
   const meta = useLoad(() => (user ? api.getMeta() : Promise.resolve(null)), [!!user]);
-  // A new or edited review changes both the stall's rating and the review list.
   const refresh = () => { stall.reload(); reviews.reload(); };
   useTitle(stall.data?.stall.stall_name);
 
@@ -45,14 +33,13 @@ export default function Stall() {
               <Link to={`/centres/${s.centre_id}`}>{s.centre_name}</Link> · {s.cuisine_name ?? "hawker fare"} · #{s.unit_number}
             </p>
             <h1>{s.stall_name}</h1>
-            {/* Signal chips: the key numbers at a glance. The "ink" chip is the dark, emphasised one. */}
             <div className="signals">
               <div className="signal ink"><b>{s.hygiene_grade ?? "–"}</b><span>nea grade</span></div>
               <div className="signal"><b>{s.raw_mean !== null ? s.raw_mean.toFixed(1) : "–"}</b><span>rating · {s.review_count} reviews</span></div>
               <div className="signal"><b>{s.favourite_count}</b><span>favourites</span></div>
               {s.cheapest_dish !== null && <div className="signal"><b>{money(s.cheapest_dish)}</b><span>from</span></div>}
               <div className="signal">
-                {/* Open only if the stall's hours say so AND its centre is not closed today. */}
+                {/* open only if the hours say so and the centre is open today */}
                 <b>{d.open_now === null ? "–" : d.open_now && s.centre_open_today ? "open" : "closed"}</b><span>right now</span>
               </div>
             </div>
@@ -89,7 +76,7 @@ export default function Stall() {
                         {DAYS.map((day) => (
                           <tr key={day} className={day === d.today ? "today" : undefined}>
                             <td>{day}</td>
-                            <td>{d.hours![day]?.length ? d.hours![day].map((w) => `${w[0]}–${w[1]}`).join(", ") : "closed"}</td>
+                            <td>{d.hours![day]?.map((w) => `${w[0]}–${w[1]}`).join(", ") || "closed"}</td>
                           </tr>
                         ))}
                       </tbody>
@@ -109,8 +96,7 @@ export default function Stall() {
             </div>
 
             <h2>{d.my_review ? "Edit your review" : "Rate & review"}</h2>
-            {/* The key changes whenever the saved review changes, which remounts the form so
-                its fields refill from the latest saved version. */}
+            {/* the key remounts the form with the latest saved review */}
             {user ? (
               <ReviewForm key={`${d.my_review?.review_id}-${d.my_review?.updated_at}`} stallId={s.stall_id} menu={d.menu} mine={d.my_review} onSaved={refresh} />
             ) : (
@@ -123,7 +109,6 @@ export default function Stall() {
                   <h2>Reviews ({r.total})</h2>
                   {r.reviews.map((rv) => <ReviewCard key={rv.review_id} r={rv} onChange={refresh} />)}
                   {!r.reviews.length && <p>No reviews yet — be the first.</p>}
-                  {/* Paging just changes ?page=, which triggers a new reviews fetch. */}
                   {r.pages > 1 && (
                     <p className="pager">
                       {r.page > 1 && <Link to={`?page=${r.page - 1}`} preventScrollReset>← newer</Link>}
@@ -141,7 +126,7 @@ export default function Stall() {
   );
 }
 
-/** The stall's menu with prices. Sold-out dishes are greyed out rather than hidden. */
+/** Menu with prices; sold-out dishes are greyed out. */
 function MenuTable({ menu }: { menu: MenuItem[] }) {
   if (!menu.length) return <p><small>Menu not listed yet.</small></p>;
   return (
@@ -160,11 +145,8 @@ function MenuTable({ menu }: { menu: MenuItem[] }) {
   );
 }
 
-/**
- * Member-only tools: toggle favourite and add a tag. Each action waits for the server,
- * then calls onChange to reload the stall (so the favourite count and tag list are real).
- */
-function MemberActions({ d, tags, onChange }: { d: StallDetail; tags: { tag_id: number; label: string; category: string }[]; onChange: () => void }) {
+/** Member tools: toggle favourite and add a tag. */
+function MemberActions({ d, tags, onChange }: { d: StallDetail; tags: Tag[]; onChange: () => void }) {
   const { run } = useApp();
   const [tagId, setTagId] = useState("");
   const id = d.stall.stall_id;
@@ -173,8 +155,7 @@ function MemberActions({ d, tags, onChange }: { d: StallDetail; tags: { tag_id: 
   };
   const tag = async (e: FormEvent) => {
     e.preventDefault();
-    // Nothing picked yet means the dropdown is still showing its first option.
-    const t = Number(tagId || tags[0]?.tag_id);
+    const t = Number(tagId || tags[0]?.tag_id); // nothing picked = first option
     if (t && (await run(() => api.addTag(id, t), "Tagged."))) onChange();
   };
   return (
@@ -195,11 +176,7 @@ function MemberActions({ d, tags, onChange }: { d: StallDetail; tags: { tag_id: 
   );
 }
 
-/**
- * Write a review, or edit your own (`mine`). One review per member per stall: the same
- * POST creates or updates it. "What did you eat?" ticks become dish_tags, which feed the
- * stall's "most talked about" list.
- */
+/** Write a review or edit your own (`mine`); ticked dishes become dish_tags. */
 function ReviewForm({ stallId, menu, mine, onSaved }: { stallId: number; menu: MenuItem[]; mine: Review | null; onSaved: () => void }) {
   const { run } = useApp();
   const [score, setScore] = useState(mine?.score ?? 5);
@@ -215,7 +192,6 @@ function ReviewForm({ stallId, menu, mine, onSaved }: { stallId: number; menu: M
     setBusy(false);
     if (r) onSaved();
   };
-  // Add the dish if it is not ticked yet, otherwise remove it.
   const toggle = (n: string) => setDishes((xs) => (xs.includes(n) ? xs.filter((x) => x !== n) : [...xs, n]));
   return (
     <form onSubmit={submit}>
@@ -241,7 +217,7 @@ function ReviewForm({ stallId, menu, mine, onSaved }: { stallId: number; menu: M
   );
 }
 
-/** One-line reply box. Without parentId it replies to the review; with it, to that reply. */
+/** Reply box; with parentId it replies to that reply. */
 function ReplyForm({ reviewId, parentId, onDone }: { reviewId: string; parentId?: string; onDone: () => void }) {
   const { run } = useApp();
   const [body, setBody] = useState("");
@@ -259,12 +235,7 @@ function ReplyForm({ reviewId, parentId, onDone }: { reviewId: string; parentId?
   );
 }
 
-/**
- * A reply thread, drawn recursively. Replies are stored nested inside the review document
- * in MongoDB, and each reply can have its own `replies`. So this component renders one
- * level and then calls itself for the next. Each level sits inside the one above, and the
- * CSS left border on .reply makes the indentation. It stops when a reply has no replies.
- */
+/** A reply thread; renders one level, then itself for each reply's replies. */
 function Replies({ items, reviewId, onChange }: { items: Reply[]; reviewId: string; onChange: () => void }) {
   const { user } = useApp();
   return (
@@ -273,18 +244,14 @@ function Replies({ items, reviewId, onChange }: { items: Reply[]; reviewId: stri
         <div key={r.reply_id} className="reply">
           <p><strong>{r.author}</strong> <small>{fmtDay(r.created_at)}</small><br />{r.body}</p>
           {user && <ReplyForm reviewId={reviewId} parentId={r.reply_id} onDone={onChange} />}
-          {/* Recursion: the same component for this reply's children. */}
-          {r.replies?.length > 0 && <Replies items={r.replies} reviewId={reviewId} onChange={onChange} />}
+          <Replies items={r.replies ?? []} reviewId={reviewId} onChange={onChange} />
         </div>
       ))}
     </>
   );
 }
 
-/**
- * One review: score, text, dishes eaten, photos, earlier versions (edit history), a delete
- * button when the server says this user may delete it, and the reply thread.
- */
+/** One review with its photos, edit history, delete button and replies. */
 function ReviewCard({ r, onChange }: { r: Review; onChange: () => void }) {
   const { user, run } = useApp();
   const remove = async () => {

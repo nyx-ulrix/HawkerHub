@@ -1,12 +1,6 @@
-// types.ts: TypeScript shapes of the JSON the API returns (see docs/api.md).
-//
-// These are compile-time only: they describe what the Flask API sends and let the editor
-// catch typos, but nothing checks them at runtime. If an endpoint changes, update both
-// docs/api.md and this file. Conventions: dates and timestamps are ISO strings (format
-// them with fmtDay / fmtDateTime in ui.tsx); prices and scores are numbers; `| null` marks
-// a column that can be empty in the database; MongoDB ids (review_id, reply_id) are strings.
+// Shapes of the JSON the API returns (see docs/api.md). Dates are ISO strings.
 
-/** Account roles. Admin and stall_owner can open the back office. */
+/** Admin and stall_owner can open the back office. */
 export type Role = "member" | "moderator" | "stall_owner" | "admin";
 /** NEA hygiene grade; A is best. */
 export type Grade = "A" | "B" | "C" | "D";
@@ -19,7 +13,7 @@ export interface User {
   role: Role;
 }
 
-/** A photo with its credit line. `thumb` is a smaller copy for tables; `source` links to the original. */
+/** `thumb` is a smaller copy; `source` links to the original. */
 export interface Photo {
   url: string;
   thumb: string;
@@ -28,10 +22,7 @@ export interface Photo {
   credit: string | null;
 }
 
-/**
- * One stall as it appears in any list (search results, centre page, leaderboard).
- * `raw_mean` is the plain average score; `cheapest_dish` is the lowest menu price.
- */
+/** One stall in any list. `raw_mean` is the plain average score. */
 export interface StallCard {
   stall_id: number;
   stall_name: string;
@@ -50,12 +41,12 @@ export interface StallCard {
 /** Sort keys the API accepts. "rank" = rating weighted by number of reviews. */
 export type StallSort = "rank" | "rating" | "reviews" | "grade" | "price" | "name";
 
-/** Cuisines form a tree; `depth` is the level (for indenting) and `breadcrumb` the full path. */
+/** Cuisines form a tree; `depth` is the level, `breadcrumb` the full path. */
 export interface Cuisine { cuisine_id: number; name: string; depth: number; breadcrumb: string }
 export interface Tag { tag_id: number; label: string; category: string }
 export interface Meta { cuisines: Cuisine[]; tags: Tag[]; totals: { stalls: number; centres: number } }
 
-/** A centre with today's status. `reason` and `ends_on` explain a closure. */
+/** A centre with today's status. */
 export interface CentreToday {
   centre_id: number;
   name: string;
@@ -66,10 +57,7 @@ export interface CentreToday {
   next_closure_on: string | null;
 }
 
-/**
- * Result of GET /api/nearby. `origin.label` is the typed address, or "your location" when
- * browser coordinates were used, so the page never has to show the coordinates themselves.
- */
+/** `origin.label` is the typed address or "your location", never coordinates. */
 export interface NearbyResult { origin: { label: string }; radius: number; results: (StallCard & { metres: number })[] }
 
 export interface SearchResult {
@@ -92,13 +80,10 @@ export interface CentreDetail {
   sort: StallSort;
 }
 
-/** A reply to a review. Replies can have replies, to any depth (a recursive type). */
+/** Replies nest to any depth. */
 export interface Reply { reply_id: string; author: string; body: string; created_at: string; replies: Reply[] }
 
-/**
- * A review document from MongoDB, joined with its MariaDB score. `edit_history` keeps
- * earlier versions of the body; `can_delete` is worked out by the server for the current user.
- */
+/** A MongoDB review joined with its MariaDB score. */
 export interface Review {
   review_id: string;
   user_id: number;
@@ -120,11 +105,7 @@ export interface Review {
 export interface MenuItem { dish_id: number; name: string; romanised_name: string | null; price: number; is_signature: boolean; is_available: boolean }
 export type Day = "mon" | "tue" | "wed" | "thu" | "fri" | "sat" | "sun";
 
-/**
- * Everything on a stall page (GET /api/stalls/:id). `hours` maps each day to a list of
- * [opens, closes] pairs; `open_now` is null when hours are unknown. `my_review` is the
- * logged-in user's own review, if any.
- */
+/** GET /api/stalls/:id. `hours` maps each day to [opens, closes] pairs. */
 export interface StallDetail {
   stall: StallCard & {
     grade_awarded_on: string | null; demerit_points: number | null; is_suspended: boolean; is_active: boolean;
@@ -141,10 +122,10 @@ export interface StallDetail {
   my_review: Review | null;
 }
 
-/** One page of reviews, newest first, 10 per page. */
+/** Newest first, 10 per page. */
 export interface ReviewPage { reviews: Review[]; page: number; pages: number; total: number }
 
-/** A pre-order collection window. `seats_left` = capacity - booked. */
+/** A pre-order collection window. */
 export interface Slot { slot_id: number; opens_at: string; closes_at: string; capacity: number; booked: number; seats_left: number; is_full: boolean }
 export interface SlotDetail {
   slot: Slot & { stall_id: number; stall_name: string };
@@ -158,20 +139,18 @@ export interface Preorder {
 }
 
 // ---- insights ----
-/** One row per NEA grade: how stalls with that grade are rated. */
 export interface HygieneRow { hygiene_grade: Grade; stalls: number; ratings: number; mean_score: number | null; sd_score: number | null; median_score: number | null; mean_demerits: number | null }
 export interface BestPerCentreRow { stall_id: number; stall_name: string; centre_id: number; centre_name: string; hygiene_grade: Grade | null; raw_mean: number | null; review_count: number }
 export interface RainRow { hour: string; rain_mm: number; stations: number }
 
 // ---- admin ----
-// Admin types mirror raw table rows more closely than the public ones above.
 export interface AdminStallRow { stall_id: number; name: string; unit_number: string; centre_name: string; cuisine_name: string | null; hygiene_grade: Grade | null; is_active: boolean }
 export interface AdminStall {
   stall_id: number; centre_id: number; cuisine_id: number | null; unit_number: string; name: string;
   trade_type: string | null; monthly_rental: number | null; is_active: boolean;
   hygiene_grade: Grade | null; demerit_points: number | null; grade_awarded_on: string | null;
 }
-/** Body for creating or updating a stall. Optional fields may be left out on update. */
+/** Body for creating or updating a stall. */
 export interface StallInput {
   centre_id: number; cuisine_id?: number | null; unit_number: string; name: string;
   trade_type?: string | null; monthly_rental?: number | null; is_active?: boolean;
@@ -186,10 +165,7 @@ export interface Dish { dish_id: number; name: string; romanised_name: string | 
 export interface DishInput { name: string; romanised_name?: string | null; description?: string | null }
 export interface AdminMenu { stall: AdminStall; menu: MenuItem[]; dishes: Dish[] }
 export interface AdminSlot { slot_id: number; opens_at: string; closes_at: string; capacity: number; booked: number; is_future: boolean }
-/**
- * Cross-database check. `sql_orphans`: MariaDB ratings pointing at a missing MongoDB review.
- * `mongo_orphans`: MongoDB reviews with no matching MariaDB rating.
- */
+/** Ratings with a missing review (`sql_orphans`) and reviews with no rating (`mongo_orphans`). */
 export interface ConsistencyReport {
   sql_orphans: { rating_id: number; user_id: number; stall_id: number; review_doc_id: string }[];
   mongo_orphans: { _id: string; user_id: number; stall_id: number; rating_ref: number | null }[];

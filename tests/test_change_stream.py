@@ -2,16 +2,8 @@
 
     python tests/test_change_stream.py
 
-1. Starts the worker as a subprocess and writes one review the way the app does
-   (SQL rating row first, then the Mongo document that points back at it).
-   stall_profiles[stall].scores.review_count must rise and recent_reviews must list the doc
-   within 10 s; after deleting both (Mongo doc first) the count must fall again.
-2. Creates one orphan of each kind and runs `--once`; both must be repaired.
-
-What it proves: the MongoDB read model follows writes on its own (no code in the app has to
-remember to refresh it), deletes are handled as well as inserts, the resume token is saved, and
-the sweeper repairs both kinds of broken link between MariaDB and MongoDB. All test rows and
-documents are removed at the end.
+1. With the worker running, a new review must show up in stall_profiles within 10 s, and go again on delete.
+2. One orphan of each kind, then `--once`: both must be repaired. All test data is removed at the end.
 """
 
 from __future__ import annotations
@@ -35,11 +27,7 @@ TIMEOUT_S = 10
 
 
 def wait_for(pred, what: str, timeout: float = TIMEOUT_S):
-    """Poll pred() every 0.1 s until it returns something truthy; return (value, seconds waited).
-
-    The worker updates the profile in the background, so the test has to wait for it; it fails
-    if nothing happens within the timeout.
-    """
+    """Poll pred() until truthy; return (value, seconds waited) or fail after timeout."""
     t0 = time.perf_counter()
     while time.perf_counter() - t0 < timeout:
         v = pred()
@@ -49,8 +37,17 @@ def wait_for(pred, what: str, timeout: float = TIMEOUT_S):
     raise AssertionError(f"timed out after {timeout}s waiting for {what}")
 
 
+def rating_call(cur, sql: str, args: tuple):
+    """CALL sp_upsert_rating and return its @rid."""
+    cur.execute(sql, args)
+    while cur.nextset():
+        pass
+    cur.execute("SELECT @rid AS v")
+    return cur.fetchone()["v"]
+
+
 def review_doc(oid, stall_id, user_id, rating_id, body):
-    """A review document with every field the collection's validator requires."""
+    """A review document with every field the validator requires."""
     return {"_id": oid, "stall_id": stall_id, "user_id": user_id, "rating_ref": rating_id, "score": 5,
             "title": "Change stream test", "body": body, "language": "en", "dish_tags": [], "photos": [],
             "replies": [], "edit_history": [], "helpful_votes": 0, "source": "user",
@@ -58,7 +55,6 @@ def review_doc(oid, stall_id, user_id, rating_id, body):
 
 
 def main() -> None:
-    """Run the worker against a real stall, check insert and delete, then check the orphan sweep."""
     db = mongo_db()
     conn = sql_conn(autocommit=True)
     cur = conn.cursor()
@@ -78,25 +74,19 @@ def main() -> None:
             before = db["reviews"].count_documents({"stall_id": stall_id})   # live truth; the profile may lag it
             stale = db["stall_profiles"].find_one({"_id": stall_id})["scores"]["review_count"]
 
-            # -------------------------------------------------- create: SQL row first, then the document
-            cur.execute("CALL sp_upsert_rating(%s, %s, 5, %s, @rid)", (user_a, stall_id, str(oid)))
-            while cur.nextset():
-                pass
-            cur.execute("SELECT @rid AS v")
-            rating_id = cur.fetchone()["v"]
+            # create: SQL row first, then the document
+            rating_id = rating_call(cur, "CALL sp_upsert_rating(%s, %s, 5, %s, @rid)", (user_a, stall_id, str(oid)))
             db["reviews"].insert_one(review_doc(oid, stall_id, user_a, rating_id, "Change-stream test review: the laksa was excellent."))
 
             def grown():
                 p = db["stall_profiles"].find_one({"_id": stall_id})
                 return p if p["scores"]["review_count"] == before + 1 and any(r["review_id"] == oid for r in p["recent_reviews"]) else None
 
-            # The count is compared with the live number of reviews, not the old profile, because the
-            # profile may have been stale before the test started.
             profile, dt = wait_for(grown, "review_count to increase and recent_reviews to contain the new review")
             print(f"PASS insert: stall {stall_id} profile review_count {stale} -> {profile['scores']['review_count']} "
                   f"(= {before} live reviews + 1), review {oid} in recent_reviews after {dt:.2f}s (source_version {profile['source_version']})")
 
-            # -------------------------------------------------- delete: document first, then the SQL row
+            # delete: document first, then the SQL row
             db["reviews"].delete_one({"_id": oid})
             cur.execute("DELETE FROM rating WHERE rating_id = %s", (rating_id,))
 
@@ -108,7 +98,7 @@ def main() -> None:
             print(f"PASS delete: review_count back to {profile['scores']['review_count']} and review gone from recent_reviews after {dt:.2f}s")
             assert (ROOT / "worker" / ".resume_token.json").exists(), "resume token not persisted"
             print("PASS resume token persisted to worker/.resume_token.json")
-        finally:        # always stop the worker and show its log, even if a check failed
+        finally:        # always stop the worker and show its log
             proc.terminate()
             proc.wait(timeout=10)
             log.close()
@@ -117,13 +107,9 @@ def main() -> None:
             print("------------------")
             Path(log.name).unlink(missing_ok=True)
 
-        # -------------------------------------------------- orphans + --once sweep
+        # orphans + --once sweep
         dangling = ObjectId()                                   # SQL row -> no document
-        cur.execute("CALL sp_upsert_rating(%s, %s, 4, %s, @rid)", (user_a, stall_id, str(dangling)))
-        while cur.nextset():
-            pass
-        cur.execute("SELECT @rid AS v")
-        rating_id = cur.fetchone()["v"]
+        rating_id = rating_call(cur, "CALL sp_upsert_rating(%s, %s, 4, %s, @rid)", (user_a, stall_id, str(dangling)))
         orphan_doc = db["reviews"].insert_one(review_doc(ObjectId(), stall_id, user_b, None, "Orphan document with no rating row.")).inserted_id
 
         out = subprocess.run([sys.executable, str(WORKER), "--once"], cwd=ROOT, capture_output=True, text=True, timeout=60)
@@ -135,7 +121,7 @@ def main() -> None:
         assert "SQL row(s) unlinked" in out.stdout and "Mongo doc(s) deleted" in out.stdout
         print(f"PASS --once sweep: rating {rating_id} review_doc_id set to NULL; orphan document {orphan_doc} deleted")
         print("ALL CHANGE STREAM CHECKS PASSED")
-    finally:            # remove every test rating and document, even after a failure, so the data is unchanged
+    finally:            # remove every test rating and document, even after a failure
         cur.execute("DELETE FROM rating WHERE stall_id = %s AND user_id IN (%s, %s)", (stall_id, user_a, user_b))
         db["reviews"].delete_many({"stall_id": stall_id, "user_id": {"$in": [user_a, user_b]}})
         conn.close()

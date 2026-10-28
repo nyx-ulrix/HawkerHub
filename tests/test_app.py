@@ -1,17 +1,8 @@
-"""The JSON API end to end, through Flask's test client (no server needed).
-
-Every public GET endpoint answers 200 with the keys docs/api.md promises and no coordinates;
-unknown things are 404; session login / logout / register; the member write paths (review
-create -> edit -> reply -> nested reply -> delete across MariaDB and MongoDB, favourite, tag,
-pre-order book / cancel); the admin write paths (stall, grade, menu, slot, dish, closure,
-consistency, leaderboard refresh). Everything created is deleted again in a finally block.
+"""The JSON API end to end through Flask's test client: public reads, auth, member and admin writes.
 
     python tests/test_app.py
 
-What it proves: every API route behaves as docs/api.md describes, including error answers, login
-and role checks, and that writes reach both databases together. Each write test registers an
-"undo" step as it goes; the undo steps run in reverse order in `finally`, so the database is left
-as it was even if a check fails half-way.
+Each write registers an undo step; they run in reverse order in `finally`.
 """
 
 from __future__ import annotations
@@ -29,36 +20,36 @@ from hawkerhub.db import mongo_db, sql_conn  # noqa: E402
 
 DEMO_ID = "11111111-1111-4111-8111-111111111111"   # the fixed demo member created by etl/load.py
 PW = "hawker123"
-# Public answers must never contain raw coordinates; any of these keys in a response fails the test.
+# any of these keys in a public answer fails the test
 COORD_KEYS = {"latitude", "longitude", "lat", "lon", "geom", "geometry", "coordinates", "location"}
 TAG = uuid.uuid4().hex[:8]
 
 
 def one(query: str, params=()) -> dict | None:
-    """Run a SQL query directly and return the first row (to check what the API really stored)."""
+    """First row of a direct SQL query."""
     with sql_conn() as conn, conn.cursor() as cur:
         cur.execute(query, params)
         return cur.fetchone()
 
 
 def run(query: str, params=()) -> None:
-    """Run and commit one SQL statement directly (used by the cleanup steps)."""
+    """Run and commit one SQL statement."""
     with sql_conn() as conn, conn.cursor() as cur:
         cur.execute(query, params)
         conn.commit()
 
 
 def keys_anywhere(value) -> set[str]:
-    """Every dict key at any depth of a JSON value, used to look for leaked coordinate fields."""
+    """Every dict key at any depth of a JSON value."""
     if isinstance(value, dict):
-        return set(value) | set().union(*(keys_anywhere(v) for v in value.values()))
+        return set(value) | keys_anywhere(list(value.values()))
     if isinstance(value, list):
-        return set().union(*(keys_anywhere(v) for v in value)) if value else set()
+        return set().union(*map(keys_anywhere, value))
     return set()
 
 
 def get(c, url: str, status: int = 200, keys: tuple = ()) -> dict:
-    """GET url, assert the status code and that the listed top-level keys are present; return the JSON."""
+    """GET url, assert status and top-level keys; return the JSON."""
     r = c.get(url)
     assert r.status_code == status, (url, r.status_code, r.get_data(as_text=True)[:300])
     j = r.get_json()
@@ -68,19 +59,19 @@ def get(c, url: str, status: int = 200, keys: tuple = ()) -> dict:
 
 
 def call(c, method: str, url: str, json=None, status: int = 200) -> dict:
-    """Send any method with a JSON body, assert the status code and return the JSON answer."""
+    """Send a JSON request, assert status; return the JSON."""
     r = c.open(url, method=method, json=json)
     assert r.status_code == status, (method, url, r.status_code, r.get_data(as_text=True)[:300])
     return r.get_json()
 
 
 def login(c, email: str) -> dict:
-    """Log the test client in as a seed account (the session cookie is kept by the client)."""
+    """Log in as a seed account; the client keeps the session cookie."""
     return call(c, "POST", "/api/auth/login", {"email": email, "password": PW})["user"]
 
 
 def public_checks(c, sid: int, cid: int, slot_id: int) -> None:
-    """Read-only endpoints: status codes, documented keys, no coordinates, ranking, 404/400 errors."""
+    """Read-only endpoints: status, documented keys, no coordinates, ranking, 404/400."""
     card = ("stall_id", "stall_name", "unit_number", "centre_id", "centre_name", "cuisine_name", "hygiene_grade",
             "raw_mean", "review_count", "cheapest_dish", "centre_open_today", "photo")
     endpoints = [
@@ -145,7 +136,7 @@ def public_checks(c, sid: int, cid: int, slot_id: int) -> None:
 
 
 def auth_checks(c, cleanup: list) -> None:
-    """Login, logout, /api/me and registration, including the bcrypt check on the stored password."""
+    """Login, logout, /api/me and registration (bcrypt hash stored)."""
     assert get(c, "/api/me")["user"] is None
     j = call(c, "POST", "/api/auth/login", {"email": "demo@hawkerhub.sg", "password": "wrong"}, 400)
     assert j["error"] == "Wrong email or password.", j
@@ -171,18 +162,14 @@ def auth_checks(c, cleanup: list) -> None:
 
 
 def review_checks(c, sid: int, cleanup: list) -> None:
-    """A review's whole life: create, edit, reply, nested reply, delete, checked in both databases.
-
-    Proves the two-way link: the rating row stores the document id and the document stores the
-    rating id, and a delete removes both.
-    """
+    """Review create, edit, reply, nested reply, delete, checked in both databases."""
     from bson import ObjectId
 
     login(c, "demo@hawkerhub.sg")
     dish = one("SELECT d.name FROM stall_dish sd JOIN dish d ON d.dish_id = sd.dish_id WHERE sd.stall_id = %s LIMIT 1", (sid,))
     call(c, "POST", f"/api/stalls/{sid}/review", {"score": 4}, 400)
 
-    def drop_review():  # only does anything if the API delete below did not run
+    def drop_review():  # no-op if the API delete below ran
         doc = mongo_db()["reviews"].find_one_and_delete({"user_id": DEMO_ID, "stall_id": sid, "source": "user"})
         run("DELETE FROM rating WHERE user_id = %s AND stall_id = %s", (DEMO_ID, sid))
         if doc:
@@ -225,7 +212,7 @@ def review_checks(c, sid: int, cleanup: list) -> None:
 
 
 def favourite_tag_checks(c, sid: int, cleanup: list) -> None:
-    """Favourite on/off and adding a tag (a duplicate tag must be refused)."""
+    """Favourite on/off, add a tag, duplicate tag refused."""
     was_fav = get(c, f"/api/stalls/{sid}")["is_favourite"]
     cleanup.append(("favourite", lambda: run(
         "INSERT IGNORE INTO favourite (user_id, stall_id) VALUES (%s, %s)" if was_fav else
@@ -247,7 +234,7 @@ def favourite_tag_checks(c, sid: int, cleanup: list) -> None:
 
 
 def preorder_checks(c, cleanup: list) -> None:
-    """Book a pre-order into a future slot and cancel it; the slot's seat count must go up and back down."""
+    """Book and cancel a pre-order; the seat count goes up and back down."""
     slot = one("SELECT v.slot_id, v.stall_id FROM v_slot_availability v WHERE v.is_future = 1 AND v.seats_left > 0 "
                "AND EXISTS (SELECT 1 FROM stall_dish sd WHERE sd.stall_id = v.stall_id AND sd.is_available = 1) "
                "ORDER BY v.opens_at LIMIT 1")
@@ -279,7 +266,7 @@ def preorder_checks(c, cleanup: list) -> None:
 
 
 def admin_checks(c, cid: int, cleanup: list) -> None:
-    """Admin-only endpoints: access control first, then each write path and the database rule behind its 400."""
+    """Admin access control, then each admin write path and the rule behind its 400."""
     login(c, "demo@hawkerhub.sg")
     for method, url in (("GET", "/api/admin/stalls"), ("POST", "/api/insights/refresh"), ("GET", "/api/admin/consistency")):
         call(c, method, url, status=403)
@@ -301,7 +288,7 @@ def admin_checks(c, cid: int, cleanup: list) -> None:
     new = call(c, "POST", "/api/admin/stalls", {"centre_id": cid, "unit_number": f"T-{TAG}", "name": name,
                                                 "trade_type": "cooked_food", "is_active": True})["stall_id"]
 
-    def drop_stall():  # children first (FK order), then the stall, then any profile document
+    def drop_stall():  # children first, then the stall and its profile
         for table in ("stall_dish", "collection_slot", "stall_grade_history", "stall_tag", "favourite", "rating", "stall"):
             run(f"DELETE FROM {table} WHERE stall_id = %s", (new,))
         mongo_db()["stall_profiles"].delete_one({"_id": new})
@@ -362,7 +349,7 @@ def admin_checks(c, cid: int, cleanup: list) -> None:
 
 
 def main() -> None:
-    """Pick a stall the demo user has not reviewed, run every group of checks, then undo all changes."""
+    """Run every check group on a stall the demo user has not reviewed, then undo all changes."""
     app = create_app()
     app.testing = True
     c = app.test_client()
@@ -382,7 +369,7 @@ def main() -> None:
         for what, undo in reversed(cleanup):
             try:
                 undo()
-            except Exception as exc:  # keep cleaning up; report what could not be undone
+            except Exception as exc:  # keep cleaning up
                 print(f"CLEANUP FAILED ({what}): {exc}")
     print("ALL APP CHECKS PASSED")
 

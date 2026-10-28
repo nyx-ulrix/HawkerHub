@@ -1,28 +1,17 @@
-// Other admin pages: the admin home, the shared dish list, centre closures, and the
-// cross-database consistency check.
-//
-//   AdminIndex        "/admin"                       no API call (uses the logged-in user)
-//   AdminDishes       "/admin/dishes"                GET/POST /api/admin/dishes, PATCH /api/admin/dishes/:id
-//   AdminCentres      "/admin/centres"               GET /api/admin/centres
-//   AdminClosures     "/admin/centres/:id/closures"  GET/POST /api/admin/centres/:id/closures
-//   AdminConsistency  "/admin/consistency"           GET/POST /api/admin/consistency
-//
-// The API checks the admin role on every call; this page only hides links from other roles.
-// After each write the page reloads its data from the server.
-import { useState, type FormEvent } from "react";
+// Admin home, dishes, centre closures and the ratings/reviews check. The API checks roles.
+import { type FormEvent, type ReactNode } from "react";
 import { Link, useParams } from "react-router-dom";
 import * as api from "../../api";
 import type { Dish } from "../../types";
-import { Loaded, fmtDay, useApp, useLoad, useTitle } from "../../ui";
+import { Loaded, fmtDay, useApp, useForm, useLoad, useTitle } from "../../ui";
 
-/** Small "admin" breadcrumb shown above each page title. */
-const Kicker = () => <p className="kicker"><Link to="/admin">admin</Link></p>;
+/** "admin" breadcrumb above each page title, plus any extra links. */
+export const Kicker = ({ children }: { children?: ReactNode }) => <p className="kicker"><Link to="/admin">admin</Link>{children}</p>;
 
 /** Admin home: a menu for admins, a hint for stall owners, a note for everyone else. */
 export function AdminIndex() {
   useTitle("admin");
   const { user } = useApp();
-  // Wait for /api/me before deciding what to show (undefined = still loading).
   if (user === undefined) return <p className="muted">loading…</p>;
   if (!user) return <p><Link to="/login" state={{ from: "/admin" }}>Log in</Link> to see this page.</p>;
   return (
@@ -47,19 +36,19 @@ export function AdminIndex() {
 }
 
 // ---- dishes ----
-/**
- * The shared dish list that every stall's menu picks from (prices live on each menu,
- * not here). Create a dish at the top; edit any dish inline in the table.
- */
+const NO_DISH = { name: "", romanised_name: "", description: "" };
+// Blank optional fields are saved as null.
+const toDish = (f: typeof NO_DISH) => ({ name: f.name.trim(), romanised_name: f.romanised_name.trim() || null, description: f.description.trim() || null });
+
+/** The shared dish list that stall menus pick from; edit any dish inline. */
 export function AdminDishes() {
   useTitle("admin — dishes");
   const { run } = useApp();
   const state = useLoad(api.adminDishes, []);
-  const [f, setF] = useState({ name: "", romanised_name: "", description: "" });
+  const [f, setF, bind] = useForm(NO_DISH);
   const create = async (e: FormEvent) => {
     e.preventDefault();
-    const r = await run(() => api.adminCreateDish({ name: f.name.trim(), romanised_name: f.romanised_name.trim() || null, description: f.description.trim() || null }), "Dish saved.");
-    if (r) { setF({ name: "", romanised_name: "", description: "" }); state.reload(); }
+    if (await run(() => api.adminCreateDish(toDish(f)), "Dish saved.")) { setF(NO_DISH); state.reload(); }
   };
   return (
     <>
@@ -67,16 +56,16 @@ export function AdminDishes() {
       <h1>Dishes</h1>
       <h2>New dish</h2>
       <form onSubmit={create}>
-        <label>Name <input value={f.name} onChange={(e) => setF({ ...f, name: e.target.value })} required maxLength={120} /></label>
-        <label>Romanised name <input value={f.romanised_name} onChange={(e) => setF({ ...f, romanised_name: e.target.value })} maxLength={120} /></label>
-        <label>Description <input value={f.description} onChange={(e) => setF({ ...f, description: e.target.value })} maxLength={255} /></label>
+        <label>Name <input {...bind("name")} required maxLength={120} /></label>
+        <label>Romanised name <input {...bind("romanised_name")} maxLength={120} /></label>
+        <label>Description <input {...bind("description")} maxLength={255} /></label>
         <button>create</button>
       </form>
       <Loaded state={state}>
         {({ dishes }) => (
           <table>
             <thead><tr><th>#</th><th>Name</th><th>Romanised</th><th>Description</th><th><span className="sr">save</span></th></tr></thead>
-            {/* Keying on the whole dish makes a row remount (and refill its inputs) when its saved values change. */}
+            {/* keyed on the whole dish so a saved row refills its inputs */}
             <tbody>{dishes.map((d) => <DishRow key={JSON.stringify(d)} d={d} onSaved={state.reload} />)}</tbody>
           </table>
         )}
@@ -85,28 +74,26 @@ export function AdminDishes() {
   );
 }
 
-/** One editable dish. Blank optional fields are saved as null (no value), not as "". */
 function DishRow({ d, onSaved }: { d: Dish; onSaved: () => void }) {
   const { run } = useApp();
-  const [f, setF] = useState({ name: d.name, romanised_name: d.romanised_name ?? "", description: d.description ?? "" });
+  const [f, , bind] = useForm({ name: d.name, romanised_name: d.romanised_name ?? "", description: d.description ?? "" });
   const save = async () => {
     if (!f.name.trim()) return; // a dish must keep a name
-    const ok = await run(() => api.adminUpdateDish(d.dish_id, { name: f.name.trim(), romanised_name: f.romanised_name.trim() || null, description: f.description.trim() || null }), "Dish saved.");
-    if (ok) onSaved();
+    if (await run(() => api.adminUpdateDish(d.dish_id, toDish(f)), "Dish saved.")) onSaved();
   };
   return (
     <tr>
       <td>{d.dish_id}</td>
-      <td><input value={f.name} onChange={(e) => setF({ ...f, name: e.target.value })} aria-label={`name of dish ${d.dish_id}`} required /></td>
-      <td><input value={f.romanised_name} onChange={(e) => setF({ ...f, romanised_name: e.target.value })} aria-label={`romanised name of dish ${d.dish_id}`} /></td>
-      <td><input value={f.description} onChange={(e) => setF({ ...f, description: e.target.value })} aria-label={`description of dish ${d.dish_id}`} size={40} /></td>
+      <td><input {...bind("name")} aria-label={`name of dish ${d.dish_id}`} required /></td>
+      <td><input {...bind("romanised_name")} aria-label={`romanised name of dish ${d.dish_id}`} /></td>
+      <td><input {...bind("description")} aria-label={`description of dish ${d.dish_id}`} size={40} /></td>
       <td><button type="button" onClick={save}>save</button></td>
     </tr>
   );
 }
 
 // ---- centres & closures ----
-/** Every centre with today's status and a link to manage its closures. */
+/** Every centre with today's status and a link to its closures. */
 export function AdminCentres() {
   useTitle("admin — centres");
   const state = useLoad(api.adminCentres, []);
@@ -135,16 +122,12 @@ export function AdminCentres() {
   );
 }
 
-/**
- * Schedule a closure (e.g. cleaning) for one centre and list existing ones. Overlapping
- * closures are refused by sp_add_closure and its message is shown as a toast. After a
- * successful add, the remarks box clears but the dates stay, handy for similar entries.
- */
+/** Schedule and list a centre's closures. After an add only the remarks box clears. */
 export function AdminClosures() {
   const { id = "" } = useParams();
   const { run } = useApp();
   const state = useLoad(() => api.adminClosures(id), [id]);
-  const [f, setF] = useState({ starts_on: "", ends_on: "", reason: "cleaning", remarks: "" });
+  const [f, setF, bind] = useForm({ starts_on: "", ends_on: "", reason: "cleaning", remarks: "" });
   useTitle(state.data && `admin — closures of ${state.data.centre.name}`);
   const submit = async (e: FormEvent) => {
     e.preventDefault();
@@ -153,20 +136,20 @@ export function AdminClosures() {
   };
   return (
     <>
-      <p className="kicker"><Link to="/admin">admin</Link> · <Link to="/admin/centres">centres</Link></p>
+      <Kicker> · <Link to="/admin/centres">centres</Link></Kicker>
       <Loaded state={state}>
         {({ centre, closures }) => (
           <>
             <h1>Closures — {centre.name}</h1>
             <form onSubmit={submit}>
-              <label>Starts on <input type="date" value={f.starts_on} onChange={(e) => setF({ ...f, starts_on: e.target.value })} required /></label>
-              <label>Reopens on <input type="date" value={f.ends_on} onChange={(e) => setF({ ...f, ends_on: e.target.value })} required /></label>
+              <label>Starts on <input type="date" {...bind("starts_on")} required /></label>
+              <label>Reopens on <input type="date" {...bind("ends_on")} required /></label>
               <label>Reason{" "}
-                <select value={f.reason} onChange={(e) => setF({ ...f, reason: e.target.value })}>
+                <select {...bind("reason")}>
                   {["cleaning", "repairs", "works", "others"].map((r) => <option key={r}>{r}</option>)}
                 </select>
               </label>
-              <label>Remarks <input value={f.remarks} onChange={(e) => setF({ ...f, remarks: e.target.value })} maxLength={255} /></label>
+              <label>Remarks <input {...bind("remarks")} maxLength={255} /></label>
               <button>add closure</button>
             </form>
             <table>
@@ -186,12 +169,7 @@ export function AdminClosures() {
 }
 
 // ---- ratings & reviews check ----
-/**
- * Cross-database consistency check. A review is split across two stores: the score is a
- * MariaDB row and the text is a MongoDB document, linked by id. If a write fails halfway
- * one side can be left without the other (an "orphan"). This page lists both kinds, and
- * "repair" unlinks orphan ratings and deletes orphan reviews, then reloads the report.
- */
+/** Lists ratings (MariaDB) and reviews (MongoDB) missing their other half; "repair" cleans them up. */
 export function AdminConsistency() {
   useTitle("admin — ratings & reviews check");
   const { run } = useApp();

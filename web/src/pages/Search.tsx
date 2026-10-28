@@ -1,22 +1,14 @@
-// Search page ("/search?q="): one box that searches stall names, dishes and review text.
-//
-// Endpoint: GET /api/search?q=. Review text lives in MongoDB (a text index), stalls and
-// dishes in MariaDB; the API merges them into one response with three lists.
-// Like the home page, the search term is kept in the URL, so results can be shared and
-// the back button works.
+// Search page ("/search?q="): stall names, dishes and review text. The term lives in the URL.
 import { useEffect, useState, type FormEvent } from "react";
 import { Link, useSearchParams } from "react-router-dom";
 import * as api from "../api";
 import { Loaded, Thumb, fmtDay, scoreStars, useLoad, useTitle } from "../ui";
 
-/** Search form plus three result lists: stalls, dishes and matching reviews. */
 export default function Search() {
   useTitle("search");
   const [params, setParams] = useSearchParams();
   const q = params.get("q")?.trim() ?? "";
-  // `text` is what is typed in the box; `q` (from the URL) is what was actually searched.
-  // Keep the box in step with the URL when back/forward changes it.
-  const [text, setText] = useState(q);
+  const [text, setText] = useState(q); // typed text; `q` is what was searched
   useEffect(() => { setText(q); }, [q]);
   const state = useLoad(() => (q ? api.search(q) : Promise.resolve(null)), [q]);
 
@@ -57,7 +49,7 @@ export default function Search() {
                     {d.dishes.map((r) => (
                       <tr key={r.dish_id}>
                         <td>{r.name} {r.romanised_name && <small>{r.romanised_name}</small>}</td>
-                        {/* Links to the home page's stall search for this dish (URLSearchParams escapes the name). */}
+                        {/* home page stall search for this dish */}
                         <td><Link to={`/?${new URLSearchParams({ q: r.name })}`}>{r.stalls} stall{r.stalls === 1 ? "" : "s"}</Link></td>
                       </tr>
                     ))}

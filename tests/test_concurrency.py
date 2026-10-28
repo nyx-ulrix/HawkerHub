@@ -2,16 +2,8 @@
 
     python tests/test_concurrency.py
 
-Part 1 - guarded: every client calls sp_book_preorder, whose SELECT ... FOR UPDATE on the slot
-         row serialises them. Exactly one booking succeeds; the other seven get 'Slot is full'.
-Part 2 - unsafe: the same race written as read-check-write in Python with no lock. Every client
-         reads booked = 0, so every client inserts a preorder header; the CHECK constraint
-         ck_slot_booked (booked BETWEEN 0 AND capacity) is the backstop that stops the seat count
-         itself from exceeding capacity - but it cannot un-insert the phantom preorder rows.
-
-What it proves: a CHECK constraint alone is not enough for "last seat" logic; the row lock taken
-by SELECT ... FOR UPDATE inside the procedure is what keeps bookings and seat counts consistent.
-Uses two slots in the far future and deletes them (and their pre-orders) at the end.
+Part 1: sp_book_preorder (SELECT ... FOR UPDATE) lets exactly one client book.
+Part 2: unlocked read-check-write in Python; ck_slot_booked stops overselling but phantom preorders remain.
 """
 
 from __future__ import annotations
@@ -29,11 +21,11 @@ import pymysql
 from hawkerhub.db import sql_conn
 
 N_CLIENTS = 8
-ER_SIGNAL, ER_CONSTRAINT_FAILED = 1644, 4025      # MariaDB: SIGNAL from a procedure, CHECK constraint failed
+ER_SIGNAL, ER_CONSTRAINT_FAILED = 1644, 4025      # MariaDB: procedure SIGNAL, CHECK failed
 
 
 def call(cur, proc: str, args: tuple):
-    """CALL proc(args..., @out) and return the OUT parameter."""
+    """CALL proc(args..., @out) and return @out."""
     cur.execute(f"CALL {proc}({','.join(['%s'] * len(args))}, @out)", args)
     while cur.nextset():
         pass
@@ -42,15 +34,15 @@ def call(cur, proc: str, args: tuple):
 
 
 def race(worker) -> tuple[list, float]:
-    """Run `worker(i, results)` on N_CLIENTS threads released together by a Barrier."""
+    """Run worker(i) on N_CLIENTS threads started together; return results (or exceptions) and seconds."""
     barrier = threading.Barrier(N_CLIENTS)
     results: list = [None] * N_CLIENTS
 
     def run(i):
         try:
-            barrier.wait()          # all threads wait here and start at the same moment, making the race real
+            barrier.wait()          # all threads start at the same moment
             results[i] = worker(i)
-        except Exception as exc:  # noqa: BLE001 - the whole point is to collect the failures
+        except Exception as exc:  # noqa: BLE001 - collect the failures
             results[i] = exc
 
     threads = [threading.Thread(target=run, args=(i,)) for i in range(N_CLIENTS)]
@@ -63,7 +55,6 @@ def race(worker) -> tuple[list, float]:
 
 
 def main() -> None:
-    """Run the guarded race, then the unsafe race, and check the outcome of each."""
     conn = sql_conn(autocommit=True)
     cur = conn.cursor()
     cur.execute("SELECT sd.stall_id, sd.dish_id FROM stall_dish sd JOIN stall s ON s.stall_id = sd.stall_id "
@@ -75,12 +66,11 @@ def main() -> None:
     t0 = datetime(2032, 1, 1, 12, 0) + timedelta(minutes=int(time.time()) % 100000)  # far future: no overlap with seed slots
     slots = []
     try:
-        # ------------------------------------------------------------ Part 1: guarded (FOR UPDATE)
+        # Part 1: guarded (FOR UPDATE)
         safe_slot = call(cur, "sp_add_slot", (stall_id, t0, t0 + timedelta(minutes=30), 1))
         slots.append(safe_slot)
 
         def guarded(i):
-            """One client booking through the procedure, on its own connection."""
             with sql_conn(autocommit=True) as c, c.cursor() as k:
                 return call(k, "sp_book_preorder", (users[i], safe_slot, items))
 
@@ -102,25 +92,23 @@ def main() -> None:
               f"1 confirmed (preorder {winners[0]}), {len(full)} x 'Slot is full', booked = {row['booked']} / {row['capacity']}, "
               f"preorder rows = {len(preorders)}")
 
-        # ------------------------------------------------------------ Part 2: unsafe read-check-write
+        # Part 2: unsafe read-check-write
         unsafe_slot = call(cur, "sp_add_slot", (stall_id, t0 + timedelta(hours=1), t0 + timedelta(hours=1, minutes=30), 1))
         slots.append(unsafe_slot)
 
         def unsafe(i):
-            """One client doing check-then-write in Python with no lock (the bug being demonstrated)."""
             with sql_conn(autocommit=True) as c, c.cursor() as k:
                 k.execute("SELECT booked, capacity FROM collection_slot WHERE slot_id = %s", (unsafe_slot,))  # no FOR UPDATE
                 seen = k.fetchone()
                 if seen["booked"] >= seen["capacity"]:
                     return "full"
-                time.sleep(0.2)  # the gap between check and write where every other client also read booked = 0
+                time.sleep(0.2)  # gap where every other client also reads booked = 0
                 k.execute("INSERT INTO preorder (user_id, stall_id, slot_id, status) VALUES (%s, %s, %s, 'confirmed')",
                           (users[i], stall_id, unsafe_slot))
                 k.execute("UPDATE collection_slot SET booked = booked + 1 WHERE slot_id = %s", (unsafe_slot,))
                 return "booked"
 
-        # Expected: all 8 insert a preorder, only the first seat UPDATE fits, the other 7 hit the
-        # CHECK, and 7 preorder rows are left without a seat ("phantoms").
+        # expected: all 8 insert a preorder, 1 UPDATE fits, 7 hit the CHECK, 7 phantom preorders
         results, elapsed = race(unsafe)
         booked_ok = results.count("booked")
         check_hits = [r for r in results if isinstance(r, pymysql.MySQLError) and r.args[0] == ER_CONSTRAINT_FAILED and "ck_slot_booked" in str(r.args[1])]
@@ -137,7 +125,7 @@ def main() -> None:
               f"all {N_CLIENTS} saw booked = 0 and inserted a preorder; 1 UPDATE succeeded, {len(check_hits)} raised errno 4025 ck_slot_booked; "
               f"booked = {row['booked']} / {row['capacity']} (never oversold) but {phantom} phantom preorder rows were left behind")
         print("ALL CONCURRENCY CHECKS PASSED")
-    finally:            # clean up even if an assertion failed, so the next run starts from the same state
+    finally:            # clean up even if an assertion failed
         if slots:
             marks = ",".join(["%s"] * len(slots))
             cur.execute(f"DELETE FROM preorder_item WHERE preorder_id IN (SELECT preorder_id FROM preorder WHERE slot_id IN ({marks}))", slots)

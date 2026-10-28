@@ -1,20 +1,15 @@
-"""HawkerHub launcher: one Python entry point for setting up, running and testing everything.
+"""HawkerHub launcher.
 
     python run.py setup            first time: local MariaDB + MongoDB, frontend build, load the data
     python run.py                  start: databases, change-stream worker, site on http://127.0.0.1:5000
-    python run.py dev              same, plus the Vite dev server with hot reload on http://127.0.0.1:5173
+    python run.py dev              same, plus the Vite dev server on http://127.0.0.1:5173
     python run.py build            build the React frontend (web/ -> web/dist)
     python run.py load [--scale N] rebuild both databases from sql/, mongo/ and data/raw (drops everything)
     python run.py test             every test script plus the backup/restore drill
     python run.py backup | verify  back up both databases / prove the newest backup restores
     python run.py stop             stop the local databases
 
-Prerequisites: Python 3.11+ (`pip install -r requirements.txt`) and Node.js 20+ for the frontend build.
-The databases are local instances in .localdb/ managed by scripts/localdb.py (Windows). Elsewhere, point
-HH_* in .env at a MariaDB 11 server and a MongoDB replica set and the rest works the same.
-
-Each command just runs the right helper script (scripts/localdb.py, etl/load.py, the worker, Flask,
-npm) in the right order, so a new user needs to remember only this one file.
+Needs Python 3.11+ and Node.js 20+. Off Windows, point HH_* in .env at MariaDB 11 and a MongoDB replica set.
 """
 
 from __future__ import annotations
@@ -27,37 +22,32 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent
 WEB = ROOT / "web"
-PY = sys.executable          # the same Python that runs this launcher, so child scripts see the same packages
+PY = sys.executable          # same Python for child scripts, so they see the same packages
 
 
 def sh(*argv: str | Path, cwd: Path = ROOT) -> None:
-    """Run a command, stop the launcher if it fails."""
+    """Run a command, exit if it fails."""
     done = subprocess.run([str(a) for a in argv], cwd=cwd)
     if done.returncode != 0:
         sys.exit(done.returncode)
 
 
 def npm(*args: str) -> None:
-    """Run an npm command inside web/ (the React frontend), with a clear message if Node.js is missing."""
+    """Run npm inside web/."""
     exe = shutil.which("npm")
     if not exe:
         sys.exit("npm not found: install Node.js 20+ from https://nodejs.org to build the frontend")
     sh(exe, *args, cwd=WEB)
 
 
-def local_databases() -> bool:
-    """True when this is Windows and scripts/localdb.py has installed the databases into .localdb/."""
-    return os.name == "nt" and (ROOT / ".localdb" / "mariadb").exists()
-
-
 def databases_up() -> None:
-    """Start the local databases if we manage them; otherwise assume HH_* in .env points at running servers."""
-    if local_databases():
+    """Start the local databases if localdb.py installed them; otherwise use the servers in .env."""
+    if os.name == "nt" and (ROOT / ".localdb" / "mariadb").exists():
         sh(PY, "scripts/localdb.py", "start")
 
 
 def data_loaded() -> bool:
-    """True if the stall table already has rows, so we do not reload (and wipe) the data on every start."""
+    """True if the stall table has rows, so start does not reload (and wipe) the data."""
     sys.path.insert(0, str(ROOT))
     from hawkerhub.db import sql_conn
 
@@ -65,24 +55,18 @@ def data_loaded() -> bool:
         with sql_conn() as conn, conn.cursor() as cur:
             cur.execute("SELECT COUNT(*) AS n FROM stall")
             return cur.fetchone()["n"] > 0
-    except Exception:           # no tables yet (or no server): treat as not loaded
+    except Exception:           # no tables or no server yet
         return False
 
 
 def build() -> None:
-    """Install the frontend packages on first use, then build the React app into web/dist."""
     if not (WEB / "node_modules").exists():
         npm("install")
     npm("run", "build")
 
 
 def serve(dev: bool) -> None:
-    """Start everything needed for the site and stop the helper processes again on Ctrl+C.
-
-    Order: databases, data (loaded once if missing), frontend build, the change-stream worker
-    (keeps MongoDB stall_profiles up to date), then the Flask API in the foreground.
-    With dev=True the Vite dev server also runs, so frontend edits show up without a rebuild.
-    """
+    """Databases, data, frontend, worker, then Flask in the foreground; helpers stop on exit."""
     databases_up()
     if not data_loaded():
         sh(PY, "etl/load.py")
@@ -100,13 +84,13 @@ def serve(dev: bool) -> None:
         subprocess.run([PY, "-m", "flask", "--app", "app", "run", "--port", "5000"] + (["--debug"] if dev else []), cwd=ROOT)
     except KeyboardInterrupt:
         pass
-    finally:                    # always stop the worker (and Vite), even when Flask exits with an error
+    finally:                    # always stop the worker (and Vite)
         for child in children:
             child.terminate()
 
 
 def test() -> None:
-    """Run every test script, then a real backup followed by a restore check. Stops at the first failure."""
+    """Every test script, then a backup and restore check; stops at the first failure."""
     for script in ("tests/test_constraints.py", "tests/test_concurrency.py", "tests/test_change_stream.py",
                    "tests/test_app.py"):
         print(f"--- {script}")
@@ -117,7 +101,6 @@ def test() -> None:
 
 
 def main() -> int:
-    """Read the command from the command line and dispatch it. Returns the process exit code."""
     cmd, rest = (sys.argv[1], sys.argv[2:]) if len(sys.argv) > 1 else ("start", [])
     if cmd == "setup":
         if os.name == "nt":
@@ -126,10 +109,8 @@ def main() -> int:
         if not data_loaded():
             sh(PY, "etl/load.py", *rest)
         print("setup done: start with `python run.py`")
-    elif cmd == "start":
-        serve(dev=False)
-    elif cmd == "dev":
-        serve(dev=True)
+    elif cmd in ("start", "dev"):
+        serve(dev=cmd == "dev")
     elif cmd == "build":
         build()
     elif cmd == "load":

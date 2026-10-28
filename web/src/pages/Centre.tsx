@@ -1,17 +1,12 @@
-// Centre page ("/centres/:id"): photos, today's status, address, the centre's stalls
-// (ranked and sortable), and this year's scheduled closures.
-//
-// Endpoint: GET /api/centres/:id?sort=. Sorting is done by the server: clicking a column
-// header (SortTh) changes ?sort= in the URL, which refetches.
+// Centre page ("/centres/:id"): photos, status, stalls (sorted by the server via ?sort=) and closures.
 import { Link, useParams, useSearchParams } from "react-router-dom";
 import * as api from "../api";
 import { Hero, Loaded, SortTh, Stars, Thumb, fmtDay, useLoad, useTitle } from "../ui";
 
-/** One hawker centre and its stalls. */
 export default function Centre() {
   const { id = "" } = useParams();
   const [params] = useSearchParams();
-  const sortParam = params.get("sort") ?? undefined; // undefined lets the server use its default ("rank")
+  const sortParam = params.get("sort") ?? undefined; // undefined = server default
   const state = useLoad(() => api.getCentre(id, sortParam), [id, sortParam]);
   useTitle(state.data?.centre.name);
 
@@ -19,7 +14,7 @@ export default function Centre() {
     <Loaded state={state}>
       {({ centre, status, photos, closures, stalls, sort }) => (
         <>
-          {/* First photo is the large hero; the rest become a thumbnail strip. */}
+          {/* First photo is the hero; the rest form a strip. */}
           {photos[0] && <Hero photo={photos[0]} alt={centre.name} />}
           {photos.length > 1 && (
             <div className="gallery">

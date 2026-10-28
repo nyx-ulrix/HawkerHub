@@ -1,18 +1,11 @@
-// Pre-order pages: order food ahead and collect it in a chosen time slot.
-//
-//   Slots        "/stalls/:id/slots"  GET /api/stalls/:id/slots  (pick a collection slot)
-//   Preorder     "/preorder/:slotId"  GET /api/slots/:id, POST /api/slots/:id/preorders
-//   MyPreorders  "/me/preorders"      GET /api/me/preorders, POST /api/me/preorders/:id/cancel
-//
-// Booking and cancelling run stored procedures (sp_book_preorder, sp_cancel_preorder) in a
-// transaction, so the database, not this page, enforces slot capacity. If a slot fills up
-// while the form is open, the server refuses and its message ("Slot is full") is shown.
+// Pre-order pages: pick a slot, book dishes, list and cancel your pre-orders.
+// The database enforces slot capacity; its error is shown as a toast.
 import { useState, type FormEvent } from "react";
 import { Link, useNavigate, useParams } from "react-router-dom";
 import * as api from "../api";
 import { Loaded, fmtDateTime, fmtTime, money, useApp, useLoad, useTitle } from "../ui";
 
-/** Upcoming collection slots for a stall, with seats left. Full slots are greyed out. */
+/** Upcoming collection slots for a stall; full ones are greyed out. */
 export function Slots() {
   const { id = "" } = useParams();
   const state = useLoad(() => api.getSlots(id), [id]);
@@ -42,10 +35,7 @@ export function Slots() {
   );
 }
 
-/**
- * Order form for one slot: a quantity box per dish and a running total.
- * The total here is only a preview; the server works out the real amount from its own prices.
- */
+/** Order form for one slot. The total is a preview; the server prices the order. */
 export function Preorder() {
   const { slotId = "" } = useParams();
   const { user, run, flash } = useApp();
@@ -61,7 +51,7 @@ export function Preorder() {
         const total = menu.reduce((t, d) => t + (qty[d.dish_id] ?? 0) * Number(d.price), 0);
         const book = async (e: FormEvent) => {
           e.preventDefault();
-          // Turn { 12: 2, 15: 0 } into [{ dish_id: 12, quantity: 2 }], dropping zeros.
+          // { 12: 2, 15: 0 } -> [{ dish_id: 12, quantity: 2 }]
           const items = Object.entries(qty).filter(([, q]) => q > 0).map(([dish_id, quantity]) => ({ dish_id: Number(dish_id), quantity }));
           if (!items.length) return flash("Choose at least one dish.", "error");
           setBusy(true);
@@ -87,7 +77,7 @@ export function Preorder() {
                       <td>{d.name}</td>
                       <td>{money(d.price)}</td>
                       <td>
-                        {/* Clamp typed values to a whole number from 0 to 20 (same limit as the server). */}
+                        {/* whole number from 0 to 20, same as the server */}
                         <input type="number" min={0} max={20} value={qty[d.dish_id] ?? 0} aria-label={`quantity of ${d.name}`}
                           onChange={(e) => setQty({ ...qty, [d.dish_id]: Math.max(0, Math.min(20, Math.floor(Number(e.target.value) || 0))) })} />
                       </td>
@@ -106,11 +96,7 @@ export function Preorder() {
   );
 }
 
-/**
- * The logged-in member's pre-orders, newest first. Pending and confirmed orders can be
- * cancelled; the list reloads afterwards so the new status comes from the database.
- * Visitors who are not logged in get a 401, which <Loaded> turns into a log-in link.
- */
+/** The member's pre-orders, newest first; pending and confirmed ones can be cancelled. */
 export function MyPreorders() {
   useTitle("my pre-orders");
   const { run } = useApp();
