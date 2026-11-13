@@ -134,6 +134,12 @@ def photos_for(rows) -> dict[int, dict]:
     return {d["_id"]: photo(d["photos"][0]) for d in docs}
 
 
+def with_photos(rows) -> list[dict]:
+    """The rows with a `photo` key added (the stall's first photo, or None)."""
+    photos = photos_for(rows)
+    return [{**r, "photo": photos.get(r["stall_id"])} for r in rows]
+
+
 def cards(rows, *extra: str) -> list[dict]:
     """StallCard dicts (plus the extra columns) with their photo."""
     photos = photos_for(rows)
@@ -218,7 +224,11 @@ def meta():
 
 @bp.get("/centres")
 def centres():
-    return {"centres": fetch_all(sql.centres_today)}
+    """Every centre with today's status and its first photo (MongoDB centre_geo)."""
+    rows = fetch_all(sql.centres_today)
+    photos = {d["centre_id"]: photo(d["photos"][0]) for d in mongo_db()["centre_geo"].find(
+        {"photos.0": {"$exists": True}}, {"centre_id": 1, "photos": {"$slice": 1}})}
+    return {"centres": [{**r, "photo": photos.get(r["centre_id"])} for r in rows]}
 
 
 @bp.get("/stalls")
@@ -300,7 +310,7 @@ def search():
     found = [{"review_id": h["_id"], "stall_id": h["stall_id"], "stall_name": names.get(h["stall_id"]),
               "score": h["score"], "title": h.get("title"), "body": h["body"], "created_at": reviews.utc(h.get("created_at"))}
              for h in hits]
-    return {"stalls": stalls_, "dishes": dishes, "reviews": found}
+    return {"stalls": stalls_, "dishes": dishes, "reviews": with_photos(found)}
 
 
 # ---- centre ---------------------------------------------------------------------------------
@@ -453,7 +463,8 @@ def tag(stall_id: int):
 @bp.get("/stalls/<int:stall_id>/slots")
 def slots(stall_id: int):
     row = stall_or_404(stall_id)
-    return {"stall": {k: row[k] for k in ("stall_id", "stall_name", "centre_name")},
+    return {"stall": {**{k: row[k] for k in ("stall_id", "stall_name", "centre_name")},
+                      "photo": photos_for([row]).get(stall_id)},
             "slots": fetch_all(sql.stall_slots, (stall_id,))}
 
 
@@ -523,7 +534,7 @@ def insights_top():
 
 @bp.get("/insights/centres")
 def insights_centres():
-    return {"rows": fetch_all(sql.window_leaderboard)}
+    return {"rows": with_photos(fetch_all(sql.window_leaderboard))}
 
 
 @bp.get("/insights/weather")

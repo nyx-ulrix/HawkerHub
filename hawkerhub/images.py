@@ -1,4 +1,4 @@
-"""Stall and centre photos: Google Maps photos of each centre, else the NEA centre photo.
+"""Stall and centre photos: Google Maps photos of each centre, else all of its NEA photos.
 
     python -m hawkerhub.images fetch    # Google Maps photos per centre -> data/raw/centre_photos.json (needs GOOGLE_MAPS_API_KEY)
     python -m hawkerhub.images apply    # centre_photos.json -> stall_profiles.photos and centre_geo.photos (MongoDB)
@@ -65,31 +65,43 @@ def fetch(max_photos: int = 4) -> dict:
     return out
 
 
+NEA_SOURCE = "https://data.gov.sg/datasets/d_bda4baa634dd1cc7a6c7cad5f19e2d68/view"
+
+
+def nea_photos(name: str, *urls: str | None) -> list[dict]:
+    """The centre's NEA photos (closure list and GeoJSON often differ), https, without duplicates."""
+    seen, out = set(), []
+    for url in urls:
+        url = (url or "").strip().replace("http://", "https://", 1)
+        if url and url not in seen:
+            seen.add(url)
+            out.append({"url": url, "thumb": url, "caption": name, "source": NEA_SOURCE,
+                        "credit": "NEA, data.gov.sg", "kind": "centre"})
+    return out
+
+
 def apply(db=None) -> int:
     """Set photos on every stall profile and centre; returns how many stall profiles changed."""
     db = mongo_db() if db is None else db
     google = json.loads(CENTRE_PHOTOS_JSON.read_text(encoding="utf-8")) if CENTRE_PHOTOS_JSON.exists() else {}
+    geo = {d["centre_id"]: (d.get("properties") or {}).get("PHOTOURL")
+           for d in db["centre_geo"].find({}, {"centre_id": 1, "properties.PHOTOURL": 1})}
     with sql_conn() as conn, conn.cursor() as cur:
-        cur.execute("SELECT s.stall_id, s.centre_id, h.name AS centre_name, h.photo_url "
-                    "FROM stall s JOIN hawker_centre h ON h.centre_id = s.centre_id ORDER BY s.stall_id")
+        cur.execute("SELECT centre_id, name, photo_url FROM hawker_centre")
+        centres = cur.fetchall()
+        cur.execute("SELECT stall_id, centre_id FROM stall ORDER BY stall_id")
         stalls = cur.fetchall()
-    ops, from_google, from_nea = [], 0, 0
-    for st in stalls:
-        photos = google.get(str(st["centre_id"]), {}).get("photos") or []
-        if photos:
-            from_google += 1
-        elif st["photo_url"]:
-            photos = [{"url": st["photo_url"], "thumb": st["photo_url"], "caption": st["centre_name"],
-                       "source": "https://data.gov.sg/datasets/d_bda4baa634dd1cc7a6c7cad5f19e2d68/view",
-                       "credit": "NEA, data.gov.sg", "kind": "centre"}]
-            from_nea += 1
-        ops.append(UpdateOne({"_id": st["stall_id"]}, {"$set": {"photos": photos}}))
+    # per centre: Google Maps photos if fetched, else every NEA photo of it
+    photos = {c["centre_id"]: google.get(str(c["centre_id"]), {}).get("photos")
+              or nea_photos(c["name"], c["photo_url"], geo.get(c["centre_id"])) for c in centres}
+    ops = [UpdateOne({"_id": st["stall_id"]}, {"$set": {"photos": photos[st["centre_id"]]}}) for st in stalls]
     n = db["stall_profiles"].bulk_write(ops, ordered=False).modified_count if ops else 0
-    if google:
-        db["centre_geo"].bulk_write(
-            [UpdateOne({"centre_id": int(cid)}, {"$set": {"photos": v["photos"], "maps_url": v["maps_url"]}}) for cid, v in google.items()],
-            ordered=False)
-    print(f"stalls pictured: {from_google} from Google Maps, {from_nea} from the NEA centre photo", file=sys.stderr)
+    db["centre_geo"].bulk_write(
+        [UpdateOne({"centre_id": cid}, {"$set": {"photos": ph, **({"maps_url": google[str(cid)]["maps_url"]}
+                                                                 if str(cid) in google else {})}})
+         for cid, ph in photos.items()], ordered=False)
+    print(f"centres pictured: {sum(1 for ph in photos.values() if ph)} of {len(photos)}, "
+          f"{sum(len(ph) for ph in photos.values())} photos in total", file=sys.stderr)
     return n
 
 

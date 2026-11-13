@@ -60,7 +60,8 @@ export default function Search() {
               <section>
                 <h2>Reviews mentioning “{q}” ({d.reviews.length})</h2>
                 {d.reviews.map((h) => (
-                  <article key={h.review_id} className="review">
+                  <article key={h.review_id} className="review with-photo">
+                    {h.photo && <img className="thumb" src={h.photo.thumb || h.photo.url} alt={h.stall_name} loading="lazy" />}
                     <p>
                       <Link to={`/stalls/${h.stall_id}`}>{h.stall_name}</Link> · <span className="stars" aria-label={`${h.score} out of 5`}>{scoreStars(h.score)}</span>{" "}
                       {h.title && <em>{h.title}</em>} <small>{fmtDay(h.created_at)}</small>

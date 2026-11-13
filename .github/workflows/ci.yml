@@ -83,3 +83,25 @@ jobs:
         run: |
           docker logs --tail 100 mariadb
           docker logs --tail 100 mongodb
+
+  # The Docker setup markers use (docker-compose.yml): build, start, wait for the site, run every test inside.
+  docker:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Build and start the containers
+        run: docker compose up --build -d
+
+      - name: Wait for the site
+        run: |
+          for i in $(seq 200); do curl -fs -o /dev/null http://localhost:8000/api/meta && exit 0; sleep 3; done
+          exit 1
+
+      - name: All tests and the backup drill, inside the app container
+        run: docker compose exec -T app python run.py test
+
+      - name: Container logs
+        if: failure()
+        run: docker compose logs --tail 100

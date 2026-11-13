@@ -55,6 +55,7 @@ export interface CentreToday {
   ends_on: string | null;
   active_stalls: number;
   next_closure_on: string | null;
+  photo: Photo | null;
 }
 
 /** `origin.label` is the typed address or "your location", never coordinates. */
@@ -63,7 +64,7 @@ export interface NearbyResult { origin: { label: string }; radius: number; resul
 export interface SearchResult {
   stalls: StallCard[];
   dishes: { dish_id: number; name: string; romanised_name: string | null; stalls: number }[];
-  reviews: { review_id: string; stall_id: number; stall_name: string; score: number; title: string | null; body: string; created_at: string }[];
+  reviews: { review_id: string; stall_id: number; stall_name: string; score: number; title: string | null; body: string; created_at: string; photo: Photo | null }[];
 }
 
 export interface Closure { closure_id?: number; starts_on: string; ends_on: string; reason: string; remarks: string | null }
@@ -140,7 +141,7 @@ export interface Preorder {
 
 // ---- insights ----
 export interface HygieneRow { hygiene_grade: Grade; stalls: number; ratings: number; mean_score: number | null; sd_score: number | null; median_score: number | null; mean_demerits: number | null }
-export interface BestPerCentreRow { stall_id: number; stall_name: string; centre_id: number; centre_name: string; hygiene_grade: Grade | null; raw_mean: number | null; review_count: number }
+export interface BestPerCentreRow { stall_id: number; stall_name: string; centre_id: number; centre_name: string; hygiene_grade: Grade | null; raw_mean: number | null; review_count: number; photo: Photo | null }
 export interface RainRow { hour: string; rain_mm: number; stations: number }
 
 // ---- admin ----

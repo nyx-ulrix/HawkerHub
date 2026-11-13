@@ -1,7 +1,7 @@
 // Centre page ("/centres/:id"): photos, status, stalls (sorted by the server via ?sort=) and closures.
 import { Link, useParams, useSearchParams } from "react-router-dom";
 import * as api from "../api";
-import { Hero, Loaded, SortTh, Stars, Thumb, fmtDay, useLoad, useTitle } from "../ui";
+import { Loaded, Photos, SortTh, Stars, Thumb, fmtDay, useLoad, useTitle } from "../ui";
 
 export default function Centre() {
   const { id = "" } = useParams();
@@ -14,17 +14,7 @@ export default function Centre() {
     <Loaded state={state}>
       {({ centre, status, photos, closures, stalls, sort }) => (
         <>
-          {/* First photo is the hero; the rest form a strip. */}
-          {photos[0] && <Hero photo={photos[0]} alt={centre.name} />}
-          {photos.length > 1 && (
-            <div className="gallery">
-              {photos.slice(1).map((ph, i) => (
-                <a key={i} href={ph.source || ph.url} target="_blank" rel="noreferrer">
-                  <img src={ph.thumb || ph.url} alt={ph.caption || `${centre.name}, photo ${i + 2}`} loading="lazy" />
-                </a>
-              ))}
-            </div>
-          )}
+          <Photos photos={photos} alt={centre.name} />
           <p className="kicker">hawker centre</p>
           <h1>{centre.name}</h1>
           <div className="signals">

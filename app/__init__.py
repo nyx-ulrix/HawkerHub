@@ -16,6 +16,7 @@ import pymysql
 from bson import ObjectId
 from flask import Flask, Response, abort, jsonify, send_from_directory, session
 from flask.json.provider import DefaultJSONProvider
+from pymongo import errors as mongo_errors
 from werkzeug.exceptions import HTTPException
 
 SGT = timezone(timedelta(hours=8))  # Singapore time, UTC+08:00, no daylight saving
@@ -49,27 +50,65 @@ class JSONProvider(DefaultJSONProvider):
         return DefaultJSONProvider.default(o)
 
 
+# Plain-English text for each rule a user can break (CHECK and UNIQUE constraints in sql/01_schema.sql).
+RULES = {
+    "ck_closure_bounded": "The closure must end after it starts.",
+    "ck_closure_reason": "Choose a valid closure reason.",
+    "ck_stall_grade": "The hygiene grade must be A, B, C or D.",
+    "ck_grade_hist_grade": "The hygiene grade must be A, B, C or D.",
+    "ck_stall_demerits": "Demerit points must be between 0 and 24.",
+    "ck_grade_hist_demerits": "Demerit points must be between 0 and 24.",
+    "ck_stall_rental": "The monthly rental can't be negative.",
+    "ck_stall_trade_type": "Choose a valid trade type.",
+    "ck_stall_dish_price": "The price must be more than $0 and less than $1,000.",
+    "ck_user_email_shape": "That doesn't look like an email address.",
+    "ck_user_postal": "A postal code must be 6 digits.",
+    "ck_user_hash_not_plain": "The password could not be saved safely.",
+    "ck_rating_score": "The rating must be between 1 and 5 stars.",
+    "ck_slot_capacity": "A collection slot needs room for at least one order.",
+    "ck_slot_booked": "That collection slot is full.",
+    "ck_slot_bounded": "The collection slot must close after it opens.",
+    "ck_item_quantity": "Each dish quantity must be at least 1.",
+    "uq_stall_unit_in_centre": "Another stall in this centre already uses that unit number.",
+    "uq_dish_name": "A dish with that name already exists.",
+    "uq_grade_hist_event": "This stall already has a grade recorded on that date.",
+    "uq_user_display_name": "That display name is taken.",
+}
+OFFLINE = ("Can't reach the database. It isn't running right now — start HawkerHub with start.bat "
+           "(or python run.py) and try again.")
+
+
 def db_error(exc: Exception) -> tuple[str, int]:
     """Readable message + status for a PyMySQL error; user-caused errors are 400."""
     code = exc.args[0] if exc.args else 0
     msg = str(exc.args[1]) if len(exc.args) > 1 else ""
+    rule = re.search(r"'(?:\w+\.)?((?:ck|uq)_\w+)'", msg)  # the constraint MariaDB names in its message
     if code == 1644:  # SIGNAL from a stored procedure: our own text, safe to show
         return msg, 400
-    if code == 4025:  # CHECK failed: "ck_item_quantity" -> "item quantity"
-        m = re.search(r"'(\w+)'", msg)
-        name = m.group(1) if m else "a CHECK constraint"
-        readable = re.sub(r"^ck_", "", name).replace("_", " ")
-        return f"Rejected by a CHECK constraint: {readable} ({name}).", 400
+    if code == 4025:  # CHECK failed
+        return RULES.get(rule.group(1) if rule else "", "One of the values isn't allowed. Check the form and try again."), 400
     if code == 1062:  # duplicate UNIQUE / PRIMARY KEY
-        return "That record already exists (duplicate key).", 400
-    if code in (1451, 1452):  # 1452: missing parent; 1451: parent still has children
-        return ("A referenced record does not exist (foreign key)." if code == 1452
-                else "Other records still depend on this one (foreign key)."), 400
+        return RULES.get(rule.group(1) if rule else "", "That already exists."), 400
+    if code == 1452:  # points at a row that doesn't exist
+        return "Something this refers to doesn't exist any more. Reload the page and try again.", 400
+    if code == 1451:  # still used by other rows
+        return "This is still in use (for example on a pre-order), so it can't be removed.", 400
     if code == 1048:  # NULL in a NOT NULL column
         return "A required field is missing.", 400
     if code in (1264, 1265, 1292, 1366, 1406):  # strict mode: out of range, truncated, bad format, too long
-        return "A value is out of range or in the wrong format.", 400
-    return f"Database error {code}.", 500
+        return "A value is too long, out of range or in the wrong format.", 400
+    if code in (2002, 2003, 2006, 2013):  # server down, refused, gone away, lost connection
+        return OFFLINE, 503
+    return "The database couldn't complete that request. Please try again.", 500
+
+
+def start_local_databases() -> None:
+    """Start the local MariaDB and MongoDB if scripts/localdb.py installed them and they are not running."""
+    if os.name != "nt" or not (DIST.parent.parent / ".localdb" / "mariadb").exists():
+        return  # no local instances: HH_* settings point at servers someone else runs
+    from scripts import localdb
+    if not all(localdb.listening(port) for port, _ in localdb.SERVERS):
+        localdb.start()
 
 
 def current_user() -> dict | None:
@@ -103,6 +142,7 @@ def role_required(*roles):
 
 
 def create_app() -> Flask:
+    start_local_databases()  # e.g. after a restart, or when Flask is started on its own
     app = Flask(__name__, static_folder=None)  # spa() below serves web/dist
     app.json = JSONProvider(app)
     # signed cookie, hidden from JavaScript, not sent on cross-site POSTs
@@ -144,9 +184,25 @@ def create_app() -> Flask:
             app.logger.exception("database error")
         return jsonify(error=msg), status
 
+    @app.errorhandler(mongo_errors.ConnectionFailure)  # MongoDB down or unreachable
+    def on_mongo_offline(exc):
+        app.logger.warning("MongoDB unreachable: %s", exc)
+        return jsonify(error=OFFLINE), 503
+
+    @app.errorhandler(mongo_errors.DuplicateKeyError)
+    def on_mongo_duplicate(exc):
+        return jsonify(error="You have already reviewed this stall."), 400
+
+    @app.errorhandler(mongo_errors.WriteError)  # 121 = the collection's $jsonSchema validator said no
+    def on_mongo_write(exc):
+        if exc.code == 121:
+            return jsonify(error="The review is missing something or has a value that isn't allowed."), 400
+        app.logger.exception("MongoDB write error")
+        return jsonify(error="The review couldn't be saved. Please try again."), 500
+
     @app.errorhandler(HTTPException)
     def on_http_error(exc: HTTPException):
-        return jsonify(error=exc.description if exc.code != 404 else "Not found."), exc.code
+        return jsonify(error=exc.description if exc.code != 404 else "That page or item doesn't exist."), exc.code
 
     @app.errorhandler(Exception)
     def on_unexpected(exc):

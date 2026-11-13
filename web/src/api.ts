@@ -2,7 +2,7 @@
 import type {
   AdminMenu, AdminSlot, AdminStallDetail, AdminStallRow, BestPerCentreRow, CentreDetail, CentreToday, Closure,
   ConsistencyReport, Dish, DishInput, Grade, HygieneRow, Meta, NearbyResult, Preorder, RainRow, Review, ReviewPage,
-  SearchResult, Slot, SlotDetail, StallCard, StallDetail, StallInput, StallSort, User,
+  Photo, SearchResult, Slot, SlotDetail, StallCard, StallDetail, StallInput, StallSort, User,
 } from "./types";
 
 /** Thrown for any non-2xx response; `message` is safe to show on screen. */
@@ -13,6 +13,18 @@ export class ApiError extends Error {
 }
 
 type Query = Record<string, string | number | undefined | null>;
+
+// Shown when the server gives no message of its own (e.g. it is not running).
+const FALLBACK: Record<number, string> = {
+  400: "That request wasn't accepted. Check what you entered and try again.",
+  401: "Please log in first.",
+  403: "You don't have permission to do that.",
+  404: "That page or item doesn't exist.",
+  500: "HawkerHub couldn't complete that. Please try again in a moment.",
+  502: "Can't reach the HawkerHub server. Make sure it's running (start.bat) and try again.",
+  503: "HawkerHub is starting up or its database isn't running. Try again in a moment.",
+  504: "The server took too long to answer. Please try again.",
+};
 
 /** Typed fetch wrapper; `T` must match docs/api.md (not checked at runtime). */
 async function request<T>(method: string, path: string, body?: unknown, query?: Query): Promise<T> {
@@ -26,7 +38,7 @@ async function request<T>(method: string, path: string, body?: unknown, query?: 
   });
   const data = await res.json().catch(() => null); // non-JSON body counts as none
   if (!res.ok) {
-    const msg = data && typeof data.error === "string" ? data.error : res.status >= 500 ? "HawkerHub is having a moment — try again shortly." : `Something went wrong (${res.status}).`;
+    const msg = data && typeof data.error === "string" ? data.error : FALLBACK[res.status] ?? (res.status >= 500 ? FALLBACK[500] : FALLBACK[400]);
     throw new ApiError(msg, res.status);
   }
   return data as T;
@@ -80,7 +92,7 @@ export const addTag = (id: string | number, tag_id: number) => post<{ tags: stri
 // ---- pre-orders ----
 /** Upcoming collection slots for one stall. */
 export const getSlots = (id: string) =>
-  get<{ stall: { stall_id: number; stall_name: string; centre_name: string }; slots: Slot[] }>(`/stalls/${id}/slots`);
+  get<{ stall: { stall_id: number; stall_name: string; centre_name: string; photo: Photo | null }; slots: Slot[] }>(`/stalls/${id}/slots`);
 /** One slot plus the dishes that can be pre-ordered in it. */
 export const getSlot = (id: string) => get<SlotDetail>(`/slots/${id}`);
 /** Books a pre-order; full slots get a 400. */

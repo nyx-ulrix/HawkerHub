@@ -10,8 +10,9 @@ Conventions
   (prices, scores) are JSON numbers. MongoDB ObjectIds are 24-char hex strings.
 - Auth is a Flask session cookie (HttpOnly, SameSite=Lax). `POST /api/auth/login` sets it.
 - Errors: `{"error": "human readable message"}` with 400 (validation, SIGNAL 45000 business rule,
-  CHECK/duplicate/FK violation), 401 (not logged in), 403 (wrong role), 404, 409 (conflict).
-  The message is what the UI shows; never a stack trace, never SQL.
+  CHECK/duplicate/FK violation), 401 (not logged in), 403 (wrong role), 404, 409 (conflict), 503 (a
+  database is not running). The message is what the UI shows: a plain sentence describing the problem,
+  never an error code, a constraint name, a stack trace or SQL (rule texts: `RULES` in app/__init__.py).
 - Coordinates never appear in the UI; they may appear in payloads only where noted.
 - `photo` = `{url, thumb, caption, source, credit} | null` — the stall's representative image
   (`stall_profiles.photos[0]`).
@@ -30,10 +31,10 @@ Conventions
 | Method | Path | Query | Response |
 |---|---|---|---|
 | GET | `/api/meta` | – | `{cuisines: [{cuisine_id, name, depth, breadcrumb}], tags: [{tag_id, label, category}], totals: {stalls, centres}}` |
-| GET | `/api/centres` | – | `{centres: [{centre_id, name, status: "open"\|"closed", reason, ends_on, active_stalls, next_closure_on}]}` |
+| GET | `/api/centres` | – | `{centres: [{centre_id, name, status: "open"\|"closed", reason, ends_on, active_stalls, next_closure_on, photo}]}` (photo: the centre's first photo) |
 | GET | `/api/stalls` | `q, cuisine, grade, open=1, sort=rank\|rating\|reviews\|grade\|price\|name` | `{results: [StallCard], sort}` — at most 50; stalls whose name matches `q` first |
 | GET | `/api/nearby` | `address` or `lat&lon`, `radius` (500/1000/2000/5000) | `{origin: {label}, radius, results: [StallCard + {metres}]}` / 400 "Could not find '...'" |
-| GET | `/api/search` | `q` | `{stalls: [StallCard], dishes: [{dish_id, name, romanised_name, stalls}], reviews: [{review_id, stall_id, stall_name, score, title, body, created_at}]}` |
+| GET | `/api/search` | `q` | `{stalls: [StallCard], dishes: [{dish_id, name, romanised_name, stalls}], reviews: [{review_id, stall_id, stall_name, score, title, body, created_at, photo}]}` (photo: the stall's) |
 
 `StallCard` = `{stall_id, stall_name, unit_number, centre_id, centre_name, cuisine_name, hygiene_grade,
 raw_mean, review_count, cheapest_dish, centre_open_today, photo}`.
@@ -83,7 +84,7 @@ updated_at, edit_history: [{edited_at, previous_body}], replies: [Reply], can_de
 
 | Method | Path | Body | Response | Role |
 |---|---|---|---|---|
-| GET | `/api/stalls/:id/slots` | – | `{stall: {stall_id, stall_name, centre_name}, slots: [{slot_id, opens_at, closes_at, capacity, booked, seats_left, is_full}]}` (future only) | – |
+| GET | `/api/stalls/:id/slots` | – | `{stall: {stall_id, stall_name, centre_name, photo}, slots: [{slot_id, opens_at, closes_at, capacity, booked, seats_left, is_full}]}` (future only) | – |
 | GET | `/api/slots/:id` | – | `{slot: {slot_id, stall_id, stall_name, centre_name, opens_at, closes_at, capacity, booked, seats_left, is_full}, menu: [{dish_id, name, price}]}` (available dishes) | – |
 | POST | `/api/slots/:id/preorders` | `{items: [{dish_id, quantity}]}` | `{preorder_id}` / 400 "Slot is full" etc. (`sp_book_preorder`) | member |
 | GET | `/api/me/preorders` | – | `{preorders: [{preorder_id, stall_id, stall_name, centre_name, opens_at, closes_at, status, total_amount, placed_at, items: [{name, quantity, unit_price}]}]}` | member |
@@ -95,7 +96,7 @@ updated_at, edit_history: [{edited_at, previous_body}], replies: [Reply], can_de
 |---|---|---|
 | GET | `/api/insights/hygiene` | `{rows: [{hygiene_grade, stalls, ratings, mean_score, sd_score, median_score, mean_demerits}]}` |
 | GET | `/api/insights/top` | `{refreshed_at, rows: [StallCard + {rank}]}` (20, from `mv_stall_scores`) |
-| GET | `/api/insights/centres` | `{rows: [{stall_id, stall_name, centre_id, centre_name, hygiene_grade, raw_mean, review_count}]}` (best stall per centre) |
+| GET | `/api/insights/centres` | `{rows: [{stall_id, stall_name, centre_id, centre_name, hygiene_grade, raw_mean, review_count, photo}]}` (best stall per centre) |
 | GET | `/api/insights/weather` | `{day: "2026-09-21", rows: [{hour: "07:00", rain_mm, stations}]}` |
 | POST | `/api/insights/refresh` | `{refreshed_at}` — admin only (`sp_refresh_stall_scores`) |
 
@@ -140,4 +141,5 @@ updated_at, edit_history: [{edited_at, previous_body}], replies: [Reply], can_de
   time (what `<input type="datetime-local">` sends). Menu PUT: `is_available` defaults to true.
   Closures GET: `centre` = `{centre_id, name}`; `reason` defaults to `cleaning`.
 - 401 is "Please log in first.", 403 "You do not have permission for that.". A database error the API
-  does not recognise is a 500 with a generic message (logged server-side).
+  does not recognise is a 500 with a generic message (logged server-side); a database that is not
+  running gives 503 "Can't reach the database…". The app starts the local databases itself on startup.

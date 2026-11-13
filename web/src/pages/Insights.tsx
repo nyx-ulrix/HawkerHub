@@ -117,10 +117,11 @@ function BestPerCentre() {
       <Loaded state={state}>
         {({ rows }) => (
           <table>
-            <thead><tr><th>Stall</th><th>Centre</th><th>Grade</th><th>Rating</th><th>Reviews</th></tr></thead>
+            <thead><tr><th><span className="sr">photo</span></th><th>Stall</th><th>Centre</th><th>Grade</th><th>Rating</th><th>Reviews</th></tr></thead>
             <tbody>
               {rows.map((r) => (
                 <tr key={r.stall_id}>
+                  <Thumb photo={r.photo} name={r.stall_name} />
                   <td><Link to={`/stalls/${r.stall_id}`}>{r.stall_name}</Link></td>
                   <td><Link to={`/centres/${r.centre_id}`}>{r.centre_name}</Link></td>
                   <td>{r.hygiene_grade ?? "–"}</td>

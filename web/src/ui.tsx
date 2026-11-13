@@ -156,6 +156,28 @@ export function Hero({ photo, alt }: { photo: Photo; alt: string }) {
   );
 }
 
+/** Big photo plus a row of thumbnails; clicking a thumbnail shows it big. */
+export function Photos({ photos, alt }: { photos: Photo[]; alt: string }) {
+  const [shown, setShown] = useState(0);
+  const big = photos[Math.min(shown, photos.length - 1)];
+  if (!big) return null;
+  return (
+    <>
+      <Hero photo={big} alt={alt} />
+      {photos.length > 1 && (
+        <div className="gallery" role="list" aria-label={`${alt} photos`}>
+          {photos.map((ph, i) => (
+            <button key={ph.url} type="button" role="listitem" className={i === shown ? "on" : undefined}
+                    onClick={() => setShown(i)} aria-label={`show photo ${i + 1} of ${photos.length}`}>
+              <img src={ph.thumb || ph.url} alt="" loading="lazy" />
+            </button>
+          ))}
+        </div>
+      )}
+    </>
+  );
+}
+
 /** "$4.50", or "" when there is no price. */
 export const money = (n: number | string | null | undefined) => (n === null || n === undefined ? "" : `$${Number(n).toFixed(2)}`);
 

@@ -214,19 +214,20 @@ export default function Home() {
       <h2>Hawker centres today</h2>
       <Loaded state={centres}>
         {(d) => (
-          <table>
-            <thead><tr><th>Centre</th><th>Status</th><th>Stalls</th><th>Next closure</th></tr></thead>
-            <tbody>
-              {d.centres.map((c) => (
-                <tr key={c.centre_id}>
-                  <td><Link to={`/centres/${c.centre_id}`}>{c.name}</Link></td>
-                  <td className={c.status}>{c.status}{c.status === "closed" && c.reason && ` (${c.reason}${c.ends_on ? ` until ${fmtDay(c.ends_on)}` : ""})`}</td>
-                  <td>{c.active_stalls}</td>
-                  <td>{c.next_closure_on ? fmtDay(c.next_closure_on) : "–"}</td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
+          <ul className="centres">
+            {d.centres.map((c) => (
+              <li key={c.centre_id}>
+                <Link to={`/centres/${c.centre_id}`}>
+                  {c.photo ? <img src={c.photo.thumb || c.photo.url} alt="" loading="lazy" /> : <span className="nophoto" aria-hidden="true" />}
+                  <b>{c.name}</b>
+                  <span className={c.status}>
+                    {c.status}{c.status === "closed" && c.reason && ` · ${c.reason}${c.ends_on ? ` until ${fmtDay(c.ends_on)}` : ""}`}
+                  </span>
+                  <small>{c.active_stalls} stalls · next closure {c.next_closure_on ? fmtDay(c.next_closure_on) : "–"}</small>
+                </Link>
+              </li>
+            ))}
+          </ul>
         )}
       </Loaded>
     </>

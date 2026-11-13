@@ -79,9 +79,11 @@ def serve(dev: bool) -> None:
         children.append(subprocess.Popen([shutil.which("npm"), "run", "dev"], cwd=WEB))
         print("frontend with hot reload: http://127.0.0.1:5173  (API on :5000)")
     else:
-        print("HawkerHub: http://127.0.0.1:5000  (Ctrl+C to stop)")
+        print(f"HawkerHub: {os.environ.get('HH_URL', 'http://127.0.0.1:5000')}  (Ctrl+C to stop)")
+    host = os.environ.get("HH_HOST", "127.0.0.1")  # 0.0.0.0 inside Docker, so the host can reach it
     try:
-        subprocess.run([PY, "-m", "flask", "--app", "app", "run", "--port", "5000"] + (["--debug"] if dev else []), cwd=ROOT)
+        subprocess.run([PY, "-m", "flask", "--app", "app", "run", "--host", host, "--port", "5000"]
+                       + (["--debug"] if dev else []), cwd=ROOT)
     except KeyboardInterrupt:
         pass
     finally:                    # always stop the worker (and Vite)

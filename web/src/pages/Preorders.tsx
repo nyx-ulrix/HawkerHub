@@ -3,7 +3,7 @@
 import { useState, type FormEvent } from "react";
 import { Link, useNavigate, useParams } from "react-router-dom";
 import * as api from "../api";
-import { Loaded, fmtDateTime, fmtTime, money, useApp, useLoad, useTitle } from "../ui";
+import { Hero, Loaded, fmtDateTime, fmtTime, money, useApp, useLoad, useTitle } from "../ui";
 
 /** Upcoming collection slots for a stall; full ones are greyed out. */
 export function Slots() {
@@ -14,6 +14,7 @@ export function Slots() {
     <Loaded state={state}>
       {({ stall, slots }) => (
         <>
+          {stall.photo && <Hero photo={stall.photo} alt={stall.stall_name} />}
           <p className="kicker">{stall.centre_name} · pre-order</p>
           <h1>Collection slots — <Link to={`/stalls/${stall.stall_id}`}>{stall.stall_name}</Link></h1>
           <p className="lede">pick a slot, choose your dishes, skip the queue.</p>

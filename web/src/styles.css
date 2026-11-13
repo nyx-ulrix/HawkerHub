@@ -60,6 +60,21 @@ code { font-size: .82em; color: var(--ink-2); }
 .thumbcell { width: 64px; padding-right: 0; }
 .thumb { width: 56px; height: 56px; object-fit: cover; display: block; filter: saturate(.7) contrast(1.05); border: 1px solid var(--line); }
 tr:hover .thumb { filter: none; }
+/* thumbnail row under a big photo; the selected one is outlined */
+.gallery { display: flex; flex-wrap: wrap; gap: .5em; margin: -.4em 0 1.2em; max-width: 720px; }
+.gallery button { padding: 0; border: 1px solid var(--line); background: none; cursor: pointer; line-height: 0; }
+.gallery button.on { outline: 2px solid var(--ink); outline-offset: 1px; }
+.gallery img { width: 110px; height: 80px; object-fit: cover; filter: saturate(.7); }
+.gallery button:hover img, .gallery button.on img { filter: none; }
+/* home page: one photo card per hawker centre */
+.centres { list-style: none; padding: 0; margin: 1em 0; display: grid; grid-template-columns: repeat(auto-fill, minmax(210px, 1fr)); gap: 1em; }
+.centres a { display: flex; flex-direction: column; gap: .2em; height: 100%; border: 1px solid var(--line); background: var(--card); padding: 0 0 .7em; }
+.centres a:hover { border-color: var(--ink); }
+.centres img, .centres .nophoto { width: 100%; aspect-ratio: 3 / 2; object-fit: cover; display: block; margin-bottom: .4em; filter: saturate(.7) contrast(1.05); background: var(--paper-2); }
+.centres a:hover img { filter: none; }
+.centres b, .centres span, .centres small { padding: 0 .7em; }
+.review.with-photo { display: grid; grid-template-columns: 56px 1fr; column-gap: .9em; }
+.review.with-photo .thumb { grid-row: span 2; }
 .stars { letter-spacing: .05em; white-space: nowrap; } .stars small { letter-spacing: 0; color: var(--mute); }
 th a { border: 0; } th a.on::after { content: " ↓"; }
 .hours td { padding: .25em .55em; } .hours .today td { font-weight: 500; background: var(--paper-2); }
@@ -68,10 +83,6 @@ th a { border: 0; } th a.on::after { content: " ↓"; }
 .cardlink { display: block; color: inherit; border: 1px solid var(--line); background: var(--card); padding: 1em 1.1em; }
 .cardlink:hover { border-color: var(--ink); }
 .cardlink b { display: block; font-family: var(--display); font-size: .95em; letter-spacing: .12em; text-transform: uppercase; margin-bottom: .4em; }
-
-.gallery { display: flex; gap: .5em; flex-wrap: wrap; margin: -.4em 0 1.2em; }
-.gallery a { border: 0; } .gallery img { width: 110px; height: 80px; object-fit: cover; border: 1px solid var(--line); filter: saturate(.75); }
-.gallery img:hover { filter: none; }
 
 /* ---- tables ---- */
 table { border-collapse: collapse; width: 100%; margin: .5em 0 1.4em; font-size: .9em; }

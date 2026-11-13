@@ -1,0 +1,59 @@
+# HawkerHub on Windows, macOS or Linux with Docker:
+#     docker compose up --build        then open http://localhost:8000
+#     docker compose down              stop (add -v to also delete the data and start fresh next time)
+# Set HH_PORT to use another port, e.g. HH_PORT=9000 docker compose up --build.
+
+services:
+  mariadb:
+    image: mariadb:11.8
+    environment:
+      MARIADB_ROOT_PASSWORD: hawkerhub-root
+      MARIADB_DATABASE: hawkerhub
+      MARIADB_USER: hawkerhub
+      MARIADB_PASSWORD: hawkerhub
+    # Same settings as the local instance: binary log on, utf8mb4.
+    command: [--log-bin=mysql-bin, --binlog-format=ROW, --server-id=1,
+              --character-set-server=utf8mb4, --collation-server=utf8mb4_unicode_ci]
+    volumes:
+      - mariadb-data:/var/lib/mysql
+    healthcheck:
+      test: [CMD, healthcheck.sh, --connect, --innodb_initialized]
+      interval: 5s
+      timeout: 5s
+      retries: 60
+
+  mongo:
+    image: mongo:8.0
+    command: [--replSet, rs0, --bind_ip_all]   # a one-node replica set, needed for change streams
+    volumes:
+      - mongo-data:/data/db
+    healthcheck:
+      # Starts the replica set on first run; healthy once this node is the primary.
+      test: [CMD, mongosh, --quiet, --eval,
+             "try { rs.status() } catch (e) { rs.initiate({_id: 'rs0', members: [{_id: 0, host: 'mongo:27017'}]}) }; quit(db.hello().isWritablePrimary ? 0 : 1)"]
+      interval: 5s
+      timeout: 10s
+      retries: 60
+      start_period: 10s
+
+  app:
+    build: .
+    init: true          # forwards Ctrl+C / docker stop to the site and the worker
+    depends_on:
+      mariadb:
+        condition: service_healthy
+      mongo:
+        condition: service_healthy
+    environment:
+      HH_SQL_HOST: mariadb
+      HH_SQL_PORT: "3306"
+      HH_SQL_ROOT_PASSWORD: hawkerhub-root
+      HH_MONGO_URI: mongodb://mongo:27017/?directConnection=true
+      HH_SECRET_KEY: ${HH_SECRET_KEY:-docker-demo-secret}
+      HH_URL: http://localhost:${HH_PORT:-8000}
+    ports:
+      - "${HH_PORT:-8000}:5000"
+
+volumes:
+  mariadb-data:
+  mongo-data:

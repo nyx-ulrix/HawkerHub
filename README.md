@@ -26,7 +26,8 @@ original brief.
 ## Repository layout
 
 ```
-start.bat                   Windows double-click start: checks prerequisites, installs, sets up, runs
+start.bat, start.sh, start.command  double-click launchers (Windows / Linux / macOS)
+Dockerfile, docker-compose.yml       the whole system in containers, on any OS
 run.py                      one launcher: setup, start, dev, build, load, test, backup
 app/                        Flask JSON API (routes.py public + member, admin.py, reviews.py cross-store writes)
 web/                        React + TypeScript frontend (src/pages/*, src/api.ts typed API client)
@@ -51,14 +52,49 @@ data/raw/                   NEA source files (Singapore Open Data Licence)
 
 ## Setup (user manual)
 
-### 1. Prerequisites
+### Quick start on any computer (Docker)
+
+The only thing to install is Docker: [Docker Desktop](https://www.docker.com/products/docker-desktop/)
+on Windows or macOS (Intel or Apple Silicon), or Docker Engine with the Compose plugin on Linux.
+Start Docker, then:
+
+| System | How to start |
+|---|---|
+| Windows | double-click `start.bat` |
+| macOS | double-click `start.command` (or run `./start.sh` in Terminal) |
+| Linux | run `./start.sh` |
+
+Each launcher builds the images, starts MariaDB 11.8, MongoDB 8.0 (a one-node replica set) and the
+site, waits until the site answers, opens **http://localhost:8000** in the browser, and stops the
+containers when you press a key. The first start takes a few minutes (image downloads, the React
+build and loading the data, which happens once); later starts take seconds.
+
+The same thing by hand, from the project folder:
+
+```bash
+docker compose up --build
+```
+
+```bash
+docker compose down
+```
+
+`docker compose down -v` also deletes the data, so the next start loads it fresh. Do this if
+pre-ordering shows no slots: the generated collection slots are dated from the day the data was
+loaded. Use another port with `HH_PORT=9000` (for example `HH_PORT=9000 ./start.sh`). Run every
+test and the backup drill inside the containers with `docker compose exec app python run.py test`.
+
+### Without Docker (Windows only)
+
+`start.bat` falls back to this when Docker is not running; `start.bat local` forces it.
+
+#### 1. Prerequisites
 
 - Windows 10/11, **Python 3.11+** and **Node.js 20+** (for building the React frontend).
 - Ports 3307, 27018 and 5000 free, and internet for the first setup (database downloads, `npm install`).
 
-**Quick start:** double-click `start.bat` (or run `start.bat dev`). It checks Python and Node,
-installs the Python packages, runs the first-time setup if needed, then starts the site. The steps
-below are what it does, for running them by hand.
+`start.bat` checks Python and Node, installs the Python packages, runs the first-time setup if
+needed, then starts the site. The steps below are what it does, for running them by hand.
 
 ```bash
 git clone https://github.com/nyx-ulrix/HawkerHub.git
@@ -66,7 +102,7 @@ cd HawkerHub
 pip install -r requirements.txt
 ```
 
-### 2. First-time setup
+#### 2. First-time setup
 
 ```bash
 python run.py setup
@@ -91,7 +127,7 @@ Linux or macOS, use any MariaDB 11 server and MongoDB replica set).
 Seed accounts (password for all of them: `hawker123`): `demo@hawkerhub.sg` (member),
 `moderator@hawkerhub.sg`, `admin@hawkerhub.sg`.
 
-### 3. Run
+#### 3. Run
 
 ```bash
 python run.py          # databases + worker + site on http://127.0.0.1:5000
@@ -102,7 +138,7 @@ python run.py stop     # stop the local databases
 The databases run as background programs, not Windows services, so after a restart `python run.py`
 starts them again.
 
-### 4. Test, benchmark, back up
+### Test, benchmark, back up
 
 ```bash
 python run.py test                  # all four test scripts + the backup/restore drill
@@ -119,7 +155,7 @@ GitHub Actions (`.github/workflows/ci.yml`) runs the frontend build, the databas
 reference SQL and mongosh files, all four test scripts and the backup drill on every push, using
 the official MariaDB 11.8 and MongoDB 8.0 images on the same ports.
 
-### 5. Running the saved queries by hand
+### Running the saved queries by hand
 
 ```powershell
 .localdb\mariadb\bin\mariadb -h127.0.0.1 -P3307 -uhawkerhub -phawkerhub hawkerhub          # SQL shell
@@ -128,7 +164,7 @@ Get-Content sql\02_verification.sql | .localdb\mariadb\bin\mariadb -h127.0.0.1 -
 .localdb\mongosh\bin\mongosh "mongodb://127.0.0.1:27018/hawkerhub?directConnection=true" mongo\02_pipelines.js
 ```
 
-### 6. Pictures (optional)
+### Pictures (optional)
 
 Stalls and centres are pictured with the NEA photo of their hawker centre. For Google Maps photos
 instead, put a `GOOGLE_MAPS_API_KEY` (Places API (New)) in `.env`, then run

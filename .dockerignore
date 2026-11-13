@@ -1,0 +1,7 @@
+.*
+backups
+graphify-out
+web/node_modules
+web/dist
+**/__pycache__
+worker/.resume_token.json

@@ -4,7 +4,7 @@ import { useState, type FormEvent } from "react";
 import { Link, useParams, useSearchParams } from "react-router-dom";
 import * as api from "../api";
 import type { Day, MenuItem, Reply, Review, StallDetail, Tag } from "../types";
-import { Hero, Loaded, Stars, fmtDay, money, scoreStars, useApp, useLoad, useTitle } from "../ui";
+import { Loaded, Photos, Stars, fmtDay, money, scoreStars, useApp, useLoad, useTitle } from "../ui";
 
 const DAYS: Day[] = ["mon", "tue", "wed", "thu", "fri", "sat", "sun"];
 
@@ -28,7 +28,7 @@ export default function Stall() {
         const s = d.stall;
         return (
           <>
-            {d.photos[0] && <Hero photo={d.photos[0]} alt={s.stall_name} />}
+            <Photos photos={d.photos} alt={s.stall_name} />
             <p className="kicker">
               <Link to={`/centres/${s.centre_id}`}>{s.centre_name}</Link> · {s.cuisine_name ?? "hawker fare"} · #{s.unit_number}
             </p>
