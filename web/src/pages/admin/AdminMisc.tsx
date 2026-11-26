@@ -74,6 +74,7 @@ export function AdminDishes() {
   );
 }
 
+/** One editable row of the dish catalogue. */
 function DishRow({ d, onSaved }: { d: Dish; onSaved: () => void }) {
   const { run } = useApp();
   const [f, , bind] = useForm({ name: d.name, romanised_name: d.romanised_name ?? "", description: d.description ?? "" });

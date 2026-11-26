@@ -14,6 +14,7 @@ interface AppCtx {
   run: <T>(fn: () => Promise<T>, okMsg?: string | ((r: T) => string)) => Promise<T | undefined>;
 }
 export const App = createContext<AppCtx>(null as unknown as AppCtx); // <Shell> in main.tsx provides the value
+/** Read the shared session, toasts and run() helper. */
 export const useApp = () => useContext(App);
 
 /** Toasts: at most four, each removed after 4 s (8 s for errors). */
@@ -31,6 +32,7 @@ export function useFlashes() {
   return { items, flash, dismiss };
 }
 
+/** The toast stack (polite live region for screen readers). */
 export function Flashes({ items, dismiss }: ReturnType<typeof useFlashes>) {
   return (
     <div className="toasts" role="status" aria-live="polite">
@@ -86,6 +88,7 @@ export function Loaded<T>({ state, children }: { state: { data?: T; error?: Erro
   return <>{children(state.data)}</>;
 }
 
+/** Fallback page for unknown routes. */
 export function NotFound() {
   useTitle("Not found");
   return (

@@ -84,6 +84,7 @@ def mongo_explain_summary(explain: dict) -> dict:
 
 
 def md_table(rows: list[dict], cols: list[str] | None = None) -> str:
+    """Render rows as a Markdown table."""
     if not rows:
         return "_(no rows)_"
     cols = cols or list(rows[0])
@@ -94,6 +95,7 @@ def md_table(rows: list[dict], cols: list[str] | None = None) -> str:
 
 
 def stats_table(variants: dict[str, dict]) -> str:
+    """Markdown table of the timing stats for each variant."""
     return md_table([{"variant": k, **v} for k, v in variants.items()], ["variant", "p50_ms", "p95_ms", "mean_ms", "returned"])
 
 
@@ -147,6 +149,7 @@ def main() -> None:
     sid = busiest["_id"]
 
     def sql_stall_page():
+        """Build the stall page the relational way: four queries."""
         n = sql_rows(cur, "SELECT * FROM v_stall_directory WHERE stall_id = %s", (sid,))
         n += sql_rows(cur, "SELECT d.dish_id, d.name, sd.price, sd.is_signature FROM stall_dish sd JOIN dish d ON d.dish_id = sd.dish_id "
                            "WHERE sd.stall_id = %s AND sd.is_available = 1", (sid,))

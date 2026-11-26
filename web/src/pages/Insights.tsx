@@ -38,6 +38,7 @@ function Index() {
   );
 }
 
+/** Average rating by NEA hygiene grade (SQL view). */
 function Hygiene() {
   useTitle("hygiene vs taste");
   const state = useLoad(api.getHygiene, []);
@@ -107,6 +108,7 @@ function Top() {
   );
 }
 
+/** Top-rated stall in each centre (window-function view). */
 function BestPerCentre() {
   useTitle("best stall per centre");
   const state = useLoad(api.getBestPerCentre, []);
@@ -137,6 +139,7 @@ function BestPerCentre() {
   );
 }
 
+/** Latest day's rainfall by hour (MongoDB time-series pipeline). */
 function Weather() {
   useTitle("rain, hour by hour");
   const state = useLoad(api.getWeather, []);

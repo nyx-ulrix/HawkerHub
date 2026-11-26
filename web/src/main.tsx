@@ -18,6 +18,7 @@ import "./styles.css";
 
 const on = ({ isActive }: { isActive: boolean }) => (isActive ? "on" : undefined); // marks the current page link
 
+/** Top bar: page links, plus log in/out and the admin link for the current user. */
 function Nav() {
   const { user, setUser, run } = useApp();
   const navigate = useNavigate();
@@ -49,6 +50,7 @@ function Nav() {
   );
 }
 
+/** App frame: loads the session, shares it through <App>, shows the toasts and the routes. */
 function Shell() {
   const [user, setUser] = useState<User | null | undefined>(undefined);
   const flashes = useFlashes();

@@ -170,6 +170,7 @@ def review_checks(c, sid: int, cleanup: list) -> None:
     call(c, "POST", f"/api/stalls/{sid}/review", {"score": 4}, 400)
 
     def drop_review():  # no-op if the API delete below ran
+        """Clean up the test review in both stores."""
         doc = mongo_db()["reviews"].find_one_and_delete({"user_id": DEMO_ID, "stall_id": sid, "source": "user"})
         run("DELETE FROM rating WHERE user_id = %s AND stall_id = %s", (DEMO_ID, sid))
         if doc:
@@ -247,6 +248,7 @@ def preorder_checks(c, cleanup: list) -> None:
                {"items": [{"dish_id": menu[0]["dish_id"], "quantity": 2}]})["preorder_id"]
 
     def drop_preorder():
+        """Cancel (to free the seat) and delete the test pre-order."""
         with sql_conn() as conn, conn.cursor() as cur:
             status = one("SELECT status FROM preorder WHERE preorder_id = %s", (pid,))
             if status and status["status"] != "cancelled":
@@ -289,6 +291,7 @@ def admin_checks(c, cid: int, cleanup: list) -> None:
                                                 "trade_type": "cooked_food", "is_active": True})["stall_id"]
 
     def drop_stall():  # children first, then the stall and its profile
+        """Delete the test stall and everything that points at it."""
         for table in ("stall_dish", "collection_slot", "stall_grade_history", "stall_tag", "favourite", "rating", "stall"):
             run(f"DELETE FROM {table} WHERE stall_id = %s", (new,))
         mongo_db()["stall_profiles"].delete_one({"_id": new})

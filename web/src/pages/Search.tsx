@@ -4,6 +4,7 @@ import { Link, useSearchParams } from "react-router-dom";
 import * as api from "../api";
 import { Loaded, Thumb, fmtDay, scoreStars, useLoad, useTitle } from "../ui";
 
+/** Full-text search over stalls (MariaDB FULLTEXT) and reviews (MongoDB $text). */
 export default function Search() {
   useTitle("search");
   const [params, setParams] = useSearchParams();

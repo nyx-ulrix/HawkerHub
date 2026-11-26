@@ -27,6 +27,7 @@ class ApiError(Exception):
     """Raise in a view to answer {"error": message} with `status`."""
 
     def __init__(self, message: str, status: int = 400):
+        """Keep the plain-English message and the HTTP status to send back."""
         super().__init__(message)
         self.message, self.status = message, status
 
@@ -37,6 +38,7 @@ class JSONProvider(DefaultJSONProvider):
 
     @staticmethod
     def default(o):
+        """Turn MariaDB and MongoDB values (Decimal, dates, ObjectId) into JSON-friendly ones."""
         if isinstance(o, Decimal):
             return float(o)
         # datetime before date, because a datetime is also a date
@@ -120,6 +122,7 @@ def login_required(view):
     """Decorator: 401 unless someone is logged in."""
     @wraps(view)
     def wrapped(*a, **kw):
+        """401 if nobody is logged in, else run the view."""
         if not current_user():
             raise ApiError("Please log in first.", 401)
         return view(*a, **kw)
@@ -129,8 +132,10 @@ def login_required(view):
 def role_required(*roles):
     """Decorator: 401 if not logged in, 403 if the user's role is not in `roles`."""
     def deco(view):
+        """Wrap a view so only the given roles can call it."""
         @wraps(view)
         def wrapped(*a, **kw):
+            """401 if nobody is logged in, 403 if the role isn't allowed, else run the view."""
             user = current_user()
             if not user:
                 raise ApiError("Please log in first.", 401)
@@ -142,6 +147,7 @@ def role_required(*roles):
 
 
 def create_app() -> Flask:
+    """Build the Flask app: config, JSON encoder, blueprints, error handlers and the React files."""
     start_local_databases()  # e.g. after a restart, or when Flask is started on its own
     app = Flask(__name__, static_folder=None)  # spa() below serves web/dist
     app.json = JSONProvider(app)
@@ -175,10 +181,12 @@ def create_app() -> Flask:
 
     @app.errorhandler(ApiError)
     def on_api_error(exc: ApiError):
+        """Send an ApiError back as {error: message} with its status."""
         return jsonify(error=exc.message), exc.status
 
     @app.errorhandler(pymysql.MySQLError)
     def on_db_error(exc):
+        """Turn a MariaDB error into a plain sentence (see db_error)."""
         msg, status = db_error(exc)
         if status == 500:
             app.logger.exception("database error")
@@ -186,15 +194,18 @@ def create_app() -> Flask:
 
     @app.errorhandler(mongo_errors.ConnectionFailure)  # MongoDB down or unreachable
     def on_mongo_offline(exc):
+        """MongoDB is down: answer 503 with the offline message."""
         app.logger.warning("MongoDB unreachable: %s", exc)
         return jsonify(error=OFFLINE), 503
 
     @app.errorhandler(mongo_errors.DuplicateKeyError)
     def on_mongo_duplicate(exc):
+        """The unique (user, stall) index rejected a second review."""
         return jsonify(error="You have already reviewed this stall."), 400
 
     @app.errorhandler(mongo_errors.WriteError)  # 121 = the collection's $jsonSchema validator said no
     def on_mongo_write(exc):
+        """Explain a write the reviews validator rejected; log anything else."""
         if exc.code == 121:
             return jsonify(error="The review is missing something or has a value that isn't allowed."), 400
         app.logger.exception("MongoDB write error")
@@ -202,10 +213,12 @@ def create_app() -> Flask:
 
     @app.errorhandler(HTTPException)
     def on_http_error(exc: HTTPException):
+        """Send Flask's HTTP errors (404, 405, ...) as JSON."""
         return jsonify(error=exc.description if exc.code != 404 else "That page or item doesn't exist."), exc.code
 
     @app.errorhandler(Exception)
     def on_unexpected(exc):
+        """Last resort: log the traceback, show the user a generic sentence."""
         app.logger.exception("unhandled error")  # traceback stays on the server
         return jsonify(error="Something went wrong on the server."), 500
 

@@ -58,6 +58,7 @@ def binary(name: str) -> Path:
 
 
 def sha256(path: Path) -> str:
+    """SHA-256 of a file, to check a download."""
     with open(path, "rb") as f:
         return hashlib.file_digest(f, "sha256").hexdigest()
 
@@ -106,6 +107,7 @@ def unpack(name: str, archive: Path) -> None:
 
 
 def install() -> None:
+    """Download and unpack MariaDB and MongoDB for Windows into .localdb/."""
     if os.name != "nt":
         sys.exit("localdb installs the Windows builds; on Linux/macOS point HH_* in .env at MariaDB 11 and a MongoDB replica set")
     for name in PACKAGES:
@@ -117,6 +119,7 @@ def install() -> None:
 
 
 def listening(port: int) -> bool:
+    """True if something accepts connections on this local port."""
     with socket.socket() as s:
         s.settimeout(0.5)
         return s.connect_ex(("127.0.0.1", port)) == 0
@@ -133,6 +136,7 @@ def spawn(name: str, argv: list[str]) -> None:
 
 
 def wait(port: int, what: str, seconds: int = 60) -> None:
+    """Wait until a server listens on the port, or exit with an error."""
     deadline = time.time() + seconds
     while time.time() < deadline:
         if listening(port):
@@ -142,6 +146,7 @@ def wait(port: int, what: str, seconds: int = 60) -> None:
 
 
 def mariadb_ini() -> Path:
+    """Write the MariaDB config file (port, data folder, binary log)."""
     ini = HOME / "mariadb.ini"
     ini.write_text(f"""[mysqld]
 datadir={(DATA / 'mariadb').as_posix()}
@@ -194,6 +199,7 @@ def stop() -> None:
 
 
 def status() -> None:
+    """Print whether each local database is running."""
     for port, what in SERVERS:
         print(f"{what:8} 127.0.0.1:{port}  {'running' if listening(port) else 'stopped'}")
 
@@ -242,6 +248,7 @@ def replset() -> None:
 
 
 def setup() -> None:
+    """First run: install, initialise and start both databases."""
     install()
     init_mariadb()
     start()
@@ -250,6 +257,7 @@ def setup() -> None:
 
 
 def main() -> int:
+    """Dispatch the command (setup, start, stop, status, ...)."""
     cmd = sys.argv[1] if len(sys.argv) > 1 else "status"
     actions = {"setup": setup, "install": install, "start": start, "stop": stop, "status": status, "replset": replset}
     if cmd not in actions:

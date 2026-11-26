@@ -593,6 +593,7 @@ def load_mongo_reference(mdb, centre_features) -> None:
 
 
 def main() -> None:
+    """Parse the options and build both databases from the NEA data."""
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--schema-only", action="store_true")
     ap.add_argument("--scale", type=float, default=1.0, help="fraction of stalls and ratings to generate")

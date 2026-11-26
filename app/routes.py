@@ -50,12 +50,14 @@ def _fix(row: dict) -> dict:
 
 
 def fetch_all(query: str, params=()) -> list[dict]:
+    """Run a SELECT and return every row as a dict."""
     with sql_conn() as conn, conn.cursor() as cur:
         cur.execute(query, params)
         return [_fix(r) for r in cur.fetchall()]
 
 
 def fetch_one(query: str, params=()) -> dict | None:
+    """Run a SELECT and return the first row, or None."""
     rows = fetch_all(query, params)
     return rows[0] if rows else None
 
@@ -107,12 +109,14 @@ def display_names(user_ids: set[str]) -> dict[str, str]:
 
 
 def oid_or_404(hex_id: str) -> ObjectId:
+    """Parse a review id, or answer 404 if it isn't a valid ObjectId."""
     if not ObjectId.is_valid(hex_id):
         raise ApiError("Review not found.", 404)
     return ObjectId(hex_id)
 
 
 def stall_or_404(stall_id: int) -> dict:
+    """Load a stall from v_stall_directory, or answer 404."""
     row = fetch_one(sql.stall_dir, (stall_id,))
     if not row:
         raise ApiError("Stall not found.", 404)
@@ -179,11 +183,13 @@ def _session_user(u: dict) -> dict:
 
 @bp.get("/me")
 def me():
+    """The logged-in user, or null."""
     return {"user": current_user()}
 
 
 @bp.post("/auth/login")
 def login():
+    """Check the email and bcrypt password, then store the user in the session."""
     b = body()
     user = fetch_one(sql.user_by_email, (text(b, "email"),))
     # same message for unknown email and wrong password
@@ -195,6 +201,7 @@ def login():
 
 @bp.post("/auth/register")
 def register():
+    """Create an account (bcrypt-hashed password) and log it in."""
     b = body()
     email, name, pw = text(b, "email"), text(b, "display_name"), str(b.get("password") or "")
     if not (email and name and len(pw) >= 6):
@@ -212,6 +219,7 @@ def register():
 
 @bp.post("/auth/logout")
 def logout():
+    """Forget the user in the session."""
     session.pop("user", None)
     return {"ok": True}
 
@@ -469,6 +477,7 @@ def slots(stall_id: int):
 
 
 def slot_or_404(slot_id: int) -> dict:
+    """Load a collection slot, or answer 404."""
     s = fetch_one(sql.slot, (slot_id,))
     if not s:
         raise ApiError("Collection slot not found.", 404)
@@ -477,6 +486,7 @@ def slot_or_404(slot_id: int) -> dict:
 
 @bp.get("/slots/<int:slot_id>")
 def slot(slot_id: int):
+    """One collection slot with the stall's available dishes."""
     s = slot_or_404(slot_id)
     return {"slot": s, "menu": fetch_all(sql.stall_menu_available, (s["stall_id"],))}
 
@@ -512,6 +522,7 @@ def my_preorders():
 @bp.post("/me/preorders/<int:preorder_id>/cancel")
 @login_required
 def cancel_preorder(preorder_id: int):
+    """Cancel the user's own pre-order through sp_cancel_preorder."""
     with sql_conn() as conn, conn.cursor() as cur:  # lock and ownership check happen inside the procedure
         cur.callproc("sp_cancel_preorder", (preorder_id, uid()))
         conn.commit()
@@ -534,6 +545,7 @@ def insights_top():
 
 @bp.get("/insights/centres")
 def insights_centres():
+    """Centre leaderboard from the window-function view, with photos."""
     return {"rows": with_photos(fetch_all(sql.window_leaderboard))}
 
 

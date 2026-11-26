@@ -55,6 +55,7 @@ def review_doc(oid, stall_id, user_id, rating_id, body):
 
 
 def main() -> None:
+    """Insert and delete a review, and check the worker updates the stall profile each time."""
     db = mongo_db()
     conn = sql_conn(autocommit=True)
     cur = conn.cursor()
@@ -79,6 +80,7 @@ def main() -> None:
             db["reviews"].insert_one(review_doc(oid, stall_id, user_a, rating_id, "Change-stream test review: the laksa was excellent."))
 
             def grown():
+                """The profile once it counts the new review, else None."""
                 p = db["stall_profiles"].find_one({"_id": stall_id})
                 return p if p["scores"]["review_count"] == before + 1 and any(r["review_id"] == oid for r in p["recent_reviews"]) else None
 
@@ -91,6 +93,7 @@ def main() -> None:
             cur.execute("DELETE FROM rating WHERE rating_id = %s", (rating_id,))
 
             def shrunk():
+                """The profile once the deleted review is gone, else None."""
                 p = db["stall_profiles"].find_one({"_id": stall_id})
                 return p if p["scores"]["review_count"] == before and not any(r["review_id"] == oid for r in p["recent_reviews"]) else None
 

@@ -106,9 +106,11 @@ def utc(dt: datetime | None) -> datetime | None:
 def to_json(doc: dict, names: dict[str, str], user: dict | None) -> dict:
     """A review document as the API's Review shape; `user` is the viewer (for can_delete)."""
     def author(uid: str) -> str:
+        """Display name for a user id."""
         return names.get(uid, uid[:8])  # start of the id if the user row is gone
 
     def reply(r: dict) -> dict:
+        """Shape one reply (and its nested replies) for the API."""
         return {"reply_id": r["reply_id"], "author": author(r["user_id"]), "body": r["body"],
                 "created_at": utc(r.get("created_at")), "replies": [reply(x) for x in r.get("replies") or []]}
 
@@ -130,6 +132,7 @@ def user_ids_in(docs: list[dict]) -> set[str]:
     ids: set[str] = set()
 
     def walk(items):
+        """Collect every user id in a reply thread, however deep."""
         for r in items:
             ids.add(r["user_id"])
             walk(r.get("replies") or [])

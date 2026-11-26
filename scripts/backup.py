@@ -42,6 +42,7 @@ def sql(query: str, db: str | None = None) -> list[list[str]]:
 
 
 def backup() -> Path:
+    """Dump MariaDB and MongoDB into a new timestamped folder."""
     dump = run("mariadb-dump", MARIADB_CONN + ["--single-transaction", "--routines", "--triggers", "--events", SQL_DB])
     archive = run("mongodump", ["--quiet", f"--uri={MONGO_URI}", f"--db={MONGO_DATABASE}", "--archive", "--gzip"])
     # empty-dump guard: no `stall` table, or a Mongo archive of headers only (< 1 KB)
@@ -58,6 +59,7 @@ def backup() -> Path:
 
 
 def newest() -> Path:
+    """The most recent backup folder."""
     dirs = sorted(p for p in BACKUPS.glob("*") if p.is_dir())      # names are timestamps
     if not dirs:
         sys.exit("no backups yet: run `python scripts/backup.py backup`")
@@ -122,6 +124,7 @@ def verify(target: Path) -> bool:
 
 
 def main() -> int:
+    """Dispatch backup, restore or verify."""
     args = sys.argv[1:]
     cmd = args[0] if args else "backup"
     target = Path(args[1]) if len(args) > 1 and not args[1].startswith("--") else None

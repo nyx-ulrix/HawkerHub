@@ -31,6 +31,7 @@ stop = False     # set by Ctrl+C / terminate; the watch loop exits cleanly
 
 
 def _request_stop(signum, frame):
+    """Signal handler: finish the current event, then stop."""
     global stop
     stop = True
 
@@ -44,6 +45,7 @@ def load_token() -> dict | None:
 
 
 def save_token(token: dict | None) -> None:
+    """Save the change-stream resume token so a restart carries on where it stopped."""
     if token:
         TOKEN_FILE.write_text(json.dumps(token))
 
@@ -140,6 +142,7 @@ def watch_forever(sweep_interval: float) -> None:
 
 
 def main() -> int:
+    """Watch the reviews change stream and rebuild stall profiles; sweep orphans on a timer."""
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--sweep-interval", type=float, default=3600, help="seconds between orphan sweeps (0 = never)")
     ap.add_argument("--once", action="store_true", help="run one orphan sweep and exit")

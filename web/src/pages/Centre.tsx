@@ -3,6 +3,7 @@ import { Link, useParams, useSearchParams } from "react-router-dom";
 import * as api from "../api";
 import { Loaded, Photos, SortTh, Stars, Thumb, fmtDay, useLoad, useTitle } from "../ui";
 
+/** One hawker centre: photos, opening status, closures and its stalls (sortable). */
 export default function Centre() {
   const { id = "" } = useParams();
   const [params] = useSearchParams();

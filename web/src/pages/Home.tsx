@@ -32,6 +32,7 @@ function locate(): Promise<{ lat: string; lon: string }> {
   });
 }
 
+/** Home: stall finder (filters in the URL) and the hawker centre photo cards. */
 export default function Home() {
   useTitle("find a stall");
   const [params, setParams] = useSearchParams();

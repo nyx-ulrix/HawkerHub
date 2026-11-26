@@ -39,6 +39,7 @@ def race(worker) -> tuple[list, float]:
     results: list = [None] * N_CLIENTS
 
     def run(i):
+        """Start together with the other threads, then record this worker's result."""
         try:
             barrier.wait()          # all threads start at the same moment
             results[i] = worker(i)
@@ -55,6 +56,7 @@ def race(worker) -> tuple[list, float]:
 
 
 def main() -> None:
+    """Race 8 clients for one seat, with and without the locking procedure."""
     conn = sql_conn(autocommit=True)
     cur = conn.cursor()
     cur.execute("SELECT sd.stall_id, sd.dish_id FROM stall_dish sd JOIN stall s ON s.stall_id = sd.stall_id "
@@ -71,6 +73,7 @@ def main() -> None:
         slots.append(safe_slot)
 
         def guarded(i):
+            """Book through sp_book_preorder (locks the slot row)."""
             with sql_conn(autocommit=True) as c, c.cursor() as k:
                 return call(k, "sp_book_preorder", (users[i], safe_slot, items))
 
@@ -97,6 +100,7 @@ def main() -> None:
         slots.append(unsafe_slot)
 
         def unsafe(i):
+            """Book with a plain read then write (no lock), to show the race."""
             with sql_conn(autocommit=True) as c, c.cursor() as k:
                 k.execute("SELECT booked, capacity FROM collection_slot WHERE slot_id = %s", (unsafe_slot,))  # no FOR UPDATE
                 seen = k.fetchone()

@@ -49,6 +49,7 @@ def call(cur, proc: str, args: tuple, out: bool = True):
 
 
 def main() -> None:
+    """Try each bad write, check the database rejects it, then clean up."""
     conn = sql_conn(autocommit=True)
     cur = conn.cursor()
     db = mongo_db()

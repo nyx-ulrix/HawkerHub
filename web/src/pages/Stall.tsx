@@ -8,6 +8,7 @@ import { Loaded, Photos, Stars, fmtDay, money, scoreStars, useApp, useLoad, useT
 
 const DAYS: Day[] = ["mon", "tue", "wed", "thu", "fri", "sat", "sun"];
 
+/** One stall: photos, menu, grades, hours, tags, favourite button and paged reviews. */
 export default function Stall() {
   const { id = "" } = useParams();
   const [params] = useSearchParams();

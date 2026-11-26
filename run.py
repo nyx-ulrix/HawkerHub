@@ -60,6 +60,7 @@ def data_loaded() -> bool:
 
 
 def build() -> None:
+    """Install the frontend packages if needed and build web/dist."""
     if not (WEB / "node_modules").exists():
         npm("install")
     npm("run", "build")
@@ -103,6 +104,7 @@ def test() -> None:
 
 
 def main() -> int:
+    """Dispatch the command (setup, start, dev, load, test, ...)."""
     cmd, rest = (sys.argv[1], sys.argv[2:]) if len(sys.argv) > 1 else ("start", [])
     if cmd == "setup":
         if os.name == "nt":

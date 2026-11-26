@@ -24,6 +24,7 @@ function useSignIn() {
   return [busy, signIn] as const;
 }
 
+/** Log-in form; on success the user is stored and the page moves on. */
 export function Login() {
   useTitle("log in");
   const [busy, signIn] = useSignIn();

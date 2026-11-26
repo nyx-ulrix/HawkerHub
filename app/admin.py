@@ -55,6 +55,7 @@ def stalls():
 @bp.post("/stalls")
 @admin_only
 def stall_create():
+    """Add a new stall to a centre (admin)."""
     b = body()
     if not (b.get("centre_id") and text(b, "unit_number") and text(b, "name")):
         raise ApiError("Centre, unit number and name are required.")
@@ -64,6 +65,7 @@ def stall_create():
 @bp.get("/stalls/<int:stall_id>")
 @admin_only
 def stall_get(stall_id: int):
+    """One stall with its grade history, plus the centre and cuisine lists for the edit form."""
     return {"stall": {**stall_or_404(stall_id), "grades": fetch_all(sql.stall_grades, (stall_id,))},
             "centres": fetch_all(sql.centres_all), "cuisines": fetch_all(sql.cuisine_tree)}
 
@@ -71,6 +73,7 @@ def stall_get(stall_id: int):
 @bp.patch("/stalls/<int:stall_id>")
 @admin_only
 def stall_edit(stall_id: int):
+    """Update a stall's fields; anything not sent keeps its current value."""
     execute(sql.stall_update, (*merged(STALL_FIELDS, body(), stall_or_404(stall_id)), stall_id))
     return {"ok": True}
 
@@ -87,6 +90,7 @@ def stall_deactivate(stall_id: int):
 @bp.post("/stalls/<int:stall_id>/grade")
 @admin_only
 def stall_grade(stall_id: int):
+    """Record a new hygiene grade through sp_record_grade (stall row and history in one go)."""
     stall_or_404(stall_id)
     b = body()
     grade = text(b, "hygiene_grade").upper()
@@ -101,6 +105,7 @@ def stall_grade(stall_id: int):
 @bp.get("/stalls/<int:stall_id>/menu")
 @admin_only
 def stall_menu(stall_id: int):
+    """A stall's menu plus every dish, for the menu editor."""
     return {"stall": stall_or_404(stall_id), "menu": fetch_all(sql.stall_menu, (stall_id,)),
             "dishes": fetch_all(sql.dishes_all)}
 
@@ -127,6 +132,7 @@ def menu_delete(stall_id: int, dish_id: int):
 @bp.route("/stalls/<int:stall_id>/slots", methods=["GET", "POST"])
 @role_required("admin", "stall_owner")
 def stall_slots(stall_id: int):
+    """List a stall's collection slots (GET) or add one (POST)."""
     stall_or_404(stall_id)
     if request.method == "GET":
         return {"slots": fetch_all(sql.stall_all_slots, (stall_id,))}
@@ -159,6 +165,7 @@ def dishes():
 @bp.patch("/dishes/<int:dish_id>")
 @admin_only
 def dish_edit(dish_id: int):
+    """Update a dish's name, romanised name or description."""
     dish = fetch_one(sql.dish, (dish_id,))
     if not dish:
         raise ApiError("Dish not found.", 404)
@@ -176,6 +183,7 @@ def centres():
 @bp.route("/centres/<int:centre_id>/closures", methods=["GET", "POST"])
 @admin_only
 def closures(centre_id: int):
+    """List a centre's cleaning closures (GET) or add one (POST)."""
     centre = fetch_one(sql.centre, (centre_id,))
     if not centre:
         raise ApiError("Hawker centre not found.", 404)
