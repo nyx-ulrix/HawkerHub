@@ -28,7 +28,7 @@ sweeper clears the pointer.
 **Delete: document first, then the SQL row.**
 
 1. `reviews.delete_one({_id})`
-2. `DELETE FROM rating WHERE rating_id = ...`
+2. `DELETE FROM rating WHERE review_doc_id = ...` (the `rating_delete_by_doc` query)
 
 If step 2 fails, the row survives without a document, exactly the same state as a failed create, and
 the same repair applies. Doing it the other way round (SQL first) would leave a document whose vote has

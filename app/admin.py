@@ -7,11 +7,12 @@ from __future__ import annotations
 
 from datetime import datetime
 
-from flask import Blueprint, request
+from flask import Blueprint, current_app, request
+from pymongo.errors import PyMongoError
 
 from app import SGT, ApiError, queries as sql, role_required
 from app.routes import body, execute, fetch_all, fetch_one, text
-from hawkerhub import consistency
+from hawkerhub import consistency, profiles
 from hawkerhub.db import sql_conn
 
 bp = Blueprint("admin", __name__, url_prefix="/api/admin")
@@ -39,6 +40,15 @@ def stall_or_404(stall_id: int) -> dict:
     return row
 
 
+def refresh(stall_ids: list[int]) -> None:
+    """Rebuild these stalls' MongoDB profiles after an SQL edit. The SQL change is already committed,
+    so a MongoDB outage only logs; the next review or edit of the stall rebuilds it."""
+    try:
+        profiles.rebuild(stall_ids)
+    except PyMongoError as exc:
+        current_app.logger.warning("profile rebuild for %s skipped: %s", stall_ids, exc)
+
+
 def sgt_naive(value) -> datetime:
     """ISO text -> naive Singapore time; text without a zone is already SGT. Bad text raises ValueError."""
     dt = datetime.fromisoformat(str(value or ""))
@@ -60,7 +70,9 @@ def stall_create():
     b = body()
     if not (b.get("centre_id") and text(b, "unit_number") and text(b, "name")):
         raise ApiError("Centre, unit number and name are required.")
-    return {"stall_id": execute(sql.stall_insert, merged(STALL_FIELDS, b, {"is_active": 1}))}
+    stall_id = execute(sql.stall_insert, merged(STALL_FIELDS, b, {"is_active": 1}))
+    refresh([stall_id])
+    return {"stall_id": stall_id}
 
 
 @bp.get("/stalls/<int:stall_id>")
@@ -76,6 +88,7 @@ def stall_get(stall_id: int):
 def stall_edit(stall_id: int):
     """Update a stall's fields; anything not sent keeps its current value."""
     execute(sql.stall_update, (*merged(STALL_FIELDS, body(), stall_or_404(stall_id)), stall_id))
+    refresh([stall_id])
     return {"ok": True}
 
 
@@ -85,6 +98,7 @@ def stall_deactivate(stall_id: int):
     """Soft delete: is_active = 0, history kept."""
     stall_or_404(stall_id)
     execute(sql.stall_deactivate, (stall_id,))
+    refresh([stall_id])
     return {"ok": True}
 
 
@@ -100,6 +114,7 @@ def stall_grade(stall_id: int):
     with sql_conn() as conn, conn.cursor() as cur:  # stall row + history row in one transaction
         cur.callproc("sp_record_grade", (stall_id, grade, b.get("demerit_points") or 0, b.get("awarded_on") or None))
         conn.commit()
+    refresh([stall_id])
     return {"ok": True}
 
 
@@ -119,6 +134,7 @@ def menu_put(stall_id: int, dish_id: int):
     b = body()
     execute(sql.stall_dish_upsert, (stall_id, dish_id, b.get("price"), 1 if b.get("is_signature") else 0,
                                     1 if b.get("is_available", True) else 0))
+    refresh([stall_id])
     return {"ok": True}
 
 
@@ -127,6 +143,7 @@ def menu_put(stall_id: int, dish_id: int):
 def menu_delete(stall_id: int, dish_id: int):
     """Remove a dish from the menu; refused (1451) while a pre-order still uses it."""
     execute(sql.stall_dish_delete, (stall_id, dish_id))
+    refresh([stall_id])
     return {"ok": True}
 
 
@@ -172,6 +189,7 @@ def dish_edit(dish_id: int):
     if not dish:
         raise ApiError("Dish not found.", 404)
     execute(sql.dish_update, (*merged(DISH_FIELDS, body(), dish), dish_id))
+    refresh([r["stall_id"] for r in fetch_all(sql.stalls_selling_dish, (dish_id,))])  # profiles list dish names
     return {"ok": True}
 
 

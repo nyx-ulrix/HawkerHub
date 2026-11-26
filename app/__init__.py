@@ -95,6 +95,8 @@ def db_error(exc: Exception) -> tuple[str, int]:
         return "Something this refers to doesn't exist any more. Reload the page and try again.", 400
     if code == 1451:  # still used by other rows
         return "This is still in use (for example on a pre-order), so it can't be removed.", 400
+    if code in (1213, 1205):  # deadlock / lock wait timeout: InnoDB rolled the statement back, a retry is safe
+        return "The database was busy with another request. Please try again.", 503
     if code == 1048:  # NULL in a NOT NULL column
         return "A required field is missing.", 400
     if code in (1264, 1265, 1292, 1366, 1406):  # strict mode: out of range, truncated, bad format, too long

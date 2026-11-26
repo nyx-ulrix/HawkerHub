@@ -157,6 +157,9 @@ def main() -> None:
         expect(ER_DUP_ENTRY, "uq_grade_hist_event", call, cur, "sp_record_grade", (stall, "C", 6, awarded), False)
         assert grade_state() == ({"hygiene_grade": "B", "demerit_points": 2}, 1), "stall update must roll back with the history insert"
         print("PASS sp_record_grade: stall + history written together; duplicate (stall_id, awarded_on) rolled both back")
+        expect(ER_SIGNAL, "newer hygiene grade", call, cur, "sp_record_grade", (stall, "A", 0, awarded - timedelta(days=30)), False)
+        assert grade_state() == ({"hygiene_grade": "B", "demerit_points": 2}, 1), "a back-dated grade must change nothing"
+        print("PASS sp_record_grade: back-dated grade rejected (SIGNAL), cached grade stays the newest")
 
         # MongoDB: $jsonSchema validator (code 121) and one source='user' review per (user, stall)
         base = {"stall_id": stall, "user_id": user, "rating_ref": None, "title": None, "body": "test body",

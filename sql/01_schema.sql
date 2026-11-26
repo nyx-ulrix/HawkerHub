@@ -151,8 +151,8 @@ CREATE TABLE stall_grade_history (
     CONSTRAINT fk_grade_hist_stall FOREIGN KEY (stall_id) REFERENCES stall (stall_id) ON DELETE CASCADE,
     CONSTRAINT uq_grade_hist_event UNIQUE (stall_id, awarded_on),
     CONSTRAINT ck_grade_hist_grade    CHECK (hygiene_grade IN ('A','B','C','D')),
-    CONSTRAINT ck_grade_hist_demerits CHECK (demerit_points BETWEEN 0 AND 24),
-    INDEX ix_grade_hist_stall (stall_id, awarded_on DESC)
+    CONSTRAINT ck_grade_hist_demerits CHECK (demerit_points BETWEEN 0 AND 24)
+    -- no separate index: uq_grade_hist_event (stall_id, awarded_on) serves the per-stall history lookups
 ) ENGINE=InnoDB;
 
 -- 2.6 dish: catalogue of dishes, independent of any stall.
@@ -484,6 +484,10 @@ CREATE PROCEDURE sp_record_grade(
 BEGIN
     DECLARE EXIT HANDLER FOR SQLEXCEPTION BEGIN ROLLBACK; RESIGNAL; END;
     START TRANSACTION;
+    -- the stall row caches the NEWEST grade, so an older one would make it disagree with the history
+    IF EXISTS (SELECT 1 FROM stall WHERE stall_id = p_stall_id AND grade_awarded_on > p_awarded_on FOR UPDATE) THEN
+        SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'A newer hygiene grade is already recorded for this stall';
+    END IF;
     UPDATE stall SET hygiene_grade = p_grade, demerit_points = p_demerits, grade_awarded_on = p_awarded_on
      WHERE stall_id = p_stall_id;
     IF ROW_COUNT() = 0 THEN

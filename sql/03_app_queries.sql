@@ -388,6 +388,10 @@ ON DUPLICATE KEY UPDATE price = VALUES(price), is_signature = VALUES(is_signatur
 -- Remove a dish from a menu; refused while a pre-order item uses it.
 DELETE FROM stall_dish WHERE stall_id = %s AND dish_id = %s;
 
+-- name: stalls_selling_dish
+-- Stalls whose MongoDB profile must be rebuilt after a dish is renamed.
+SELECT stall_id FROM stall_dish WHERE dish_id = %s;
+
 -- name: stall_all_slots
 -- Every slot of a stall, newest first (admin).
 SELECT slot_id, opens_at, closes_at, capacity, booked, seats_left, is_full, is_future

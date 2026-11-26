@@ -21,7 +21,7 @@ the decisions rather than rediscover them.
 | `tsvector` + GIN | `FULLTEXT INDEX` on `stall.name` and `dish(name, romanised_name)`, `MATCH ... AGAINST (... IN BOOLEAN MODE)` | §2.4, §2.6 |
 | partial indexes (`WHERE is_active`) | full composite indexes leading with the same columns | §2 |
 | `percentile_cont` | `MEDIAN() OVER (PARTITION BY ...)` window function | `v_hygiene_vs_sentiment` |
-| `CHECK (parent_cuisine_id <> cuisine_id)` | dropped: MariaDB forbids `AUTO_INCREMENT` columns in `CHECK`; guarded in the app | `cuisine` |
+| `CHECK (parent_cuisine_id <> cuisine_id)` | dropped: MariaDB forbids `AUTO_INCREMENT` columns in `CHECK`; cuisines are only written by the ETL, which never sets a self-parent | `cuisine` |
 
 Everything else survived unchanged: 15 tables (16 with the materialised table), all three relationship
 kinds, the recursive cuisine hierarchy, the two composite foreign keys that encode business rules
