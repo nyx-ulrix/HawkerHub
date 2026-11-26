@@ -165,12 +165,14 @@ def create_app() -> Flask:
     @app.route("/api", methods=["GET", "POST", "PUT", "PATCH", "DELETE"])
     @app.route("/api/<path:_>", methods=["GET", "POST", "PUT", "PATCH", "DELETE"])
     def api_not_found(_=None):
+        """Unknown /api paths answer a JSON 404, not the React page."""
         abort(404)
 
     # real files in web/dist are sent as is; any other path gets index.html (React routes it)
     @app.get("/", defaults={"path": ""})
     @app.get("/<path:path>")
     def spa(path: str):
+        """Serve the built React app; client-side routes fall back to index.html."""
         if not DIST.is_dir():
             return Response("The React app is not built yet: run `npm --prefix web run build` "
                             "(or `python run.py build`). The JSON API is under /api.\n",

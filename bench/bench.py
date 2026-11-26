@@ -128,6 +128,7 @@ def main() -> None:
 
     # (a) leaderboard: scores computed on read vs precomputed
     def mongo_live_leaderboard():
+        """Leaderboard computed on read with the Bayesian pipeline."""
         rows = list(reviews.aggregate(pipelines.bayesian_scores()))
         rows.sort(key=lambda r: r["bayesian"], reverse=True)
         return len(rows[:20])

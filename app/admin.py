@@ -49,6 +49,7 @@ def sgt_naive(value) -> datetime:
 @bp.get("/stalls")
 @admin_only
 def stalls():
+    """Search stalls by name for the admin list."""
     return {"stalls": fetch_all(sql.admin_stalls, (f"%{request.args.get('q', '').strip()}%",))}
 
 
@@ -154,6 +155,7 @@ def stall_slots(stall_id: int):
 @bp.route("/dishes", methods=["GET", "POST"])
 @admin_only
 def dishes():
+    """List the dish catalogue (GET) or add a dish (POST)."""
     if request.method == "GET":
         return {"dishes": fetch_all(sql.dishes_all)}
     b = body()
@@ -177,6 +179,7 @@ def dish_edit(dish_id: int):
 @bp.get("/centres")
 @admin_only
 def centres():
+    """Every centre with today's open or closed status."""
     return {"centres": fetch_all(sql.centres_today)}
 
 

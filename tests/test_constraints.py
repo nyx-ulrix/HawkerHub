@@ -145,6 +145,7 @@ def main() -> None:
 
         # sp_record_grade: a failed history insert must roll back the stall update too
         def grade_state():
+            """The stall's current grade and demerits."""
             cur.execute("SELECT hygiene_grade, demerit_points FROM stall WHERE stall_id = %s", (stall,))
             row = cur.fetchone()
             cur.execute("SELECT COUNT(*) AS n FROM stall_grade_history WHERE stall_id = %s", (stall,))

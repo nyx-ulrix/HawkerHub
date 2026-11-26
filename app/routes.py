@@ -227,6 +227,7 @@ def logout():
 # ---- discovery ------------------------------------------------------------------------------
 @bp.get("/meta")
 def meta():
+    """Cuisine tree, tags and site totals for the filters and the home page."""
     return {"cuisines": fetch_all(sql.cuisine_tree), "tags": fetch_all(sql.all_tags), "totals": fetch_one(sql.totals)}
 
 
@@ -470,6 +471,7 @@ def tag(stall_id: int):
 # ---- pre-orders -----------------------------------------------------------------------------
 @bp.get("/stalls/<int:stall_id>/slots")
 def slots(stall_id: int):
+    """A stall's upcoming collection slots with seats left."""
     row = stall_or_404(stall_id)
     return {"stall": {**{k: row[k] for k in ("stall_id", "stall_name", "centre_name")},
                       "photo": photos_for([row]).get(stall_id)},
@@ -532,6 +534,7 @@ def cancel_preorder(preorder_id: int):
 # ---- insights -------------------------------------------------------------------------------
 @bp.get("/insights/hygiene")
 def insights_hygiene():
+    """Rating stats per NEA hygiene grade (v_hygiene_vs_sentiment)."""
     return {"rows": fetch_all(sql.hygiene_vs_sentiment)}
 
 
