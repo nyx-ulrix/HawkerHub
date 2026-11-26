@@ -69,6 +69,9 @@ site, waits until the site answers, opens **http://localhost:8000** in the brows
 containers when you press a key. The first start takes a few minutes (image downloads, the React
 build and loading the data, which happens once); later starts take seconds.
 
+Seed accounts (password for all of them: `hawker123`): `demo@hawkerhub.sg` (member),
+`moderator@hawkerhub.sg`, `admin@hawkerhub.sg` (staff pages). They work the same with or without Docker.
+
 The same thing by hand, from the project folder:
 
 ```bash
@@ -80,8 +83,8 @@ docker compose down
 ```
 
 `docker compose down -v` also deletes the data, so the next start loads it fresh. Do this if
-pre-ordering shows no slots: the generated collection slots are dated from the day the data was
-loaded. Use another port with `HH_PORT=9000` (for example `HH_PORT=9000 ./start.sh`). Run every
+pre-ordering shows no slots: about 250 stalls get generated collection slots, dated around the day
+the data was loaded, and only the next 3 days are bookable, so reload just before a demo. Use another port with `HH_PORT=9000` (for example `HH_PORT=9000 ./start.sh`). Run every
 test and the backup drill inside the containers with `docker compose exec app python run.py test`.
 
 ### Without Docker (Windows only)
@@ -124,8 +127,7 @@ No `.env` is needed: the defaults in `hawkerhub/db.py` match the local instances
 `.env.example` to `.env` only to change ports or passwords, or to point at other servers (on
 Linux or macOS, use any MariaDB 11 server and MongoDB replica set).
 
-Seed accounts (password for all of them: `hawker123`): `demo@hawkerhub.sg` (member),
-`moderator@hawkerhub.sg`, `admin@hawkerhub.sg`.
+Log in with the seed accounts listed in the Docker quick start above.
 
 #### 3. Run
 
