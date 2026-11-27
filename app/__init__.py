@@ -1,6 +1,16 @@
 """HawkerHub JSON API (Flask, no ORM) plus the built React app in web/dist.
 
 Shared pieces: create_app, the JSON encoder, error handlers and the login / role checks.
+
+Error mapping: most input rules live in the databases, not in Python (CHECK, UNIQUE and FOREIGN KEY
+constraints, SIGNALs in stored procedures, MongoDB's $jsonSchema validators). A view simply runs the write
+and lets the database refuse it. The error handlers in create_app() then turn each refusal into a JSON
+{"error": "..."} with a plain-English sentence and the right status: 400 for something the user can fix,
+503 when a database is busy or down (try again later), 500 for a real fault (logged with its traceback).
+So a rule is written once, in the schema, and still gives a friendly message.
+
+Sessions: Flask's signed cookie session holds the logged-in user's public fields. There is no server-side
+session table; the signature (SECRET_KEY) stops a client from editing the cookie to change role or id.
 """
 
 from __future__ import annotations
@@ -54,6 +64,8 @@ class JSONProvider(DefaultJSONProvider):
 
 
 # Plain-English text for each rule a user can break (CHECK and UNIQUE constraints in sql/01_schema.sql).
+# Keyed by constraint name, which is why every constraint in the schema is named: MariaDB puts the name in
+# its error message and db_error() pulls it out. A constraint not listed here falls back to a generic sentence.
 RULES = {
     "ck_closure_bounded": "The closure must end after it starts.",
     "ck_closure_reason": "Choose a valid closure reason.",
@@ -82,7 +94,11 @@ OFFLINE = ("Can't reach the database. It isn't running right now — start Hawke
 
 
 def db_error(exc: Exception) -> tuple[str, int]:
-    """Readable message + status for a PyMySQL error; user-caused errors are 400."""
+    """Readable message + status for a PyMySQL error; user-caused errors are 400.
+
+    PyMySQL errors carry (MariaDB error number, message). The number decides the kind of failure; for
+    CHECK and UNIQUE failures the constraint name in the message picks the sentence from RULES.
+    """
     code = exc.args[0] if exc.args else 0
     msg = str(exc.args[1]) if len(exc.args) > 1 else ""
     rule = re.search(r"'(?:\w+\.)?((?:ck|uq)_\w+)'", msg)  # the constraint MariaDB names in its message
@@ -92,6 +108,8 @@ def db_error(exc: Exception) -> tuple[str, int]:
         return RULES.get(rule.group(1) if rule else "", "One of the values isn't allowed. Check the form and try again."), 400
     if code == 1062:  # duplicate UNIQUE / PRIMARY KEY
         return RULES.get(rule.group(1) if rule else "", "That already exists."), 400
+    # 1452 / 1451 are the two sides of a foreign key: inserting a child whose parent is missing, and
+    # deleting a parent that children still reference (ON DELETE RESTRICT, e.g. a dish on a pre-order).
     if code == 1452:  # points at a row that doesn't exist
         return "Something this refers to doesn't exist any more. Reload the page and try again.", 400
     if code == 1451:  # still used by other rows
@@ -118,6 +136,9 @@ def start_local_databases() -> None:
 
 def current_user() -> dict | None:
     """The logged-in user from the session cookie, or None.
+
+    The result of the check is remembered in flask.g, which lives for one request, so a view that calls
+    this several times (decorator, then view body) costs one primary-key lookup, not several.
 
     Checked against app_user once per request: after a data reload the cookie can name an account
     that no longer exists, and every write would then fail its foreign key. Such a session is dropped.
@@ -147,7 +168,11 @@ def login_required(view):
 
 
 def role_required(*roles):
-    """Decorator: 401 if not logged in, 403 if the user's role is not in `roles`."""
+    """Decorator: 401 if not logged in, 403 if the user's role is not in `roles`.
+
+    401 means "log in first" (the frontend shows a log-in link); 403 means "you are logged in but this is
+    not for your role". The role comes from the signed session, set at login from app_user.role.
+    """
     def deco(view):
         """Wrap a view so only the given roles can call it."""
         @wraps(view)
@@ -165,6 +190,8 @@ def role_required(*roles):
 
 def create_app() -> Flask:
     """Build the Flask app: config, JSON encoder, blueprints, error handlers and the React files."""
+    # The application factory pattern: run.py, the tests and a WSGI server each call create_app() to get
+    # their own configured app, instead of sharing one app object created at import time.
     start_local_databases()  # e.g. after a restart, or when Flask is started on its own
     app = Flask(__name__, static_folder=None)  # spa() below serves web/dist
     app.json = JSONProvider(app)
@@ -200,6 +227,10 @@ def create_app() -> Flask:
             return send_from_directory(DIST, path)  # refuses paths that climb out of DIST
         return send_from_directory(DIST, "index.html")
 
+    # Error handlers. Flask picks the handler of the most specific exception class, so the order below does
+    # not matter: DuplicateKeyError (a subclass of WriteError) gets its own handler, and the Exception
+    # handler only sees what nothing else matched. Every handler answers JSON, so the React client can always
+    # read an {"error": ...} body and never has to parse an HTML error page.
     @app.errorhandler(ApiError)
     def on_api_error(exc: ApiError):
         """Send an ApiError back as {error: message} with its status."""
@@ -221,7 +252,11 @@ def create_app() -> Flask:
 
     @app.errorhandler(mongo_errors.DuplicateKeyError)
     def on_mongo_duplicate(exc):
-        """The unique (user, stall) index rejected a second review."""
+        """The unique (user, stall) index rejected a second review.
+
+        That is the partial unique index uq_user_stall_user_source on reviews, the MongoDB twin of
+        uq_rating_user_stall in MariaDB.
+        """
         return jsonify(error="You have already reviewed this stall."), 400
 
     @app.errorhandler(mongo_errors.WriteError)  # 121 = the collection's $jsonSchema validator said no

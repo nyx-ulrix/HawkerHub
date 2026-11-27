@@ -21,6 +21,12 @@ sys.path.insert(0, str(ROOT))
 from hawkerhub.db import MONGO_DATABASE, MONGO_URI, SQL, mongo_db  # noqa: E402  (also loads .env)
 from scripts.localdb import ROOT_PASSWORD, binary  # noqa: E402
 
+# The drill: a backup is only worth something if it restores, so `verify`
+# restores the newest backup into scratch databases (hawkerhub_restore) next
+# to the live ones and compares them, without touching live data. The two
+# stores are dumped one after the other, not at one shared instant, so a
+# review written between the two dumps could appear in only one of them;
+# the orphan sweep (worker/profile_rebuilder.py) repairs that after a restore.
 BACKUPS = ROOT / "backups"
 SQL_DB = SQL["database"]
 MARIADB_CONN = ["-h", SQL["host"], "-P", str(SQL["port"]), "-uroot"]
@@ -43,7 +49,13 @@ def sql(query: str, db: str | None = None) -> list[list[str]]:
 
 def backup() -> Path:
     """Dump MariaDB and MongoDB into a new timestamped folder."""
+    # --single-transaction dumps InnoDB tables from one consistent snapshot
+    # without locking them, so the site keeps serving during a backup.
+    # --routines, --triggers and --events include the stored procedures and
+    # other server-side code, which are part of the schema here.
     dump = run("mariadb-dump", MARIADB_CONN + ["--single-transaction", "--routines", "--triggers", "--events", SQL_DB])
+    # mongodump --archive --gzip writes one compressed stream to stdout, which
+    # also carries the collection options (validators) and index definitions.
     archive = run("mongodump", ["--quiet", f"--uri={MONGO_URI}", f"--db={MONGO_DATABASE}", "--archive", "--gzip"])
     # empty-dump guard: no `stall` table, or a Mongo archive of headers only (< 1 KB)
     if b"CREATE TABLE `stall`" not in dump or len(archive) < 1024:
@@ -78,6 +90,10 @@ def load(target: Path, sql_db: str, mongo_db_name: str) -> None:
         stdin=(target / "mongo.archive.gz").read_bytes())
 
 
+# What "the same" means for verify: identical row counts per table and the
+# same number of procedures and views in MariaDB; identical document counts
+# and index names per collection in MongoDB. Counts are a cheap check that
+# catches a truncated or partial dump.
 def sql_facts(db: str) -> dict:
     """Rows per table, plus counts of routines and views."""
     tables = [t for (t,) in sql(f"SELECT table_name FROM information_schema.tables WHERE table_schema = '{db}' "

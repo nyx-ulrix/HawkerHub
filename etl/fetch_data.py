@@ -14,6 +14,8 @@ from pathlib import Path
 
 import requests
 
+# The downloads are committed under data/raw, so a build never needs the network: etl/load.py reads only
+# these files. Run this script again only to refresh the snapshot.
 RAW = Path(__file__).resolve().parent.parent / "data" / "raw"
 # data.gov.sg dataset id -> file name in data/raw/
 DATASETS = {
@@ -58,6 +60,7 @@ def fetch_weather(date: str) -> None:
             if not token:
                 break
             params = {"date": date, "paginationToken": token}
+        # stations are kept once per id (not per reading); etl/load.py joins them back onto each reading
         out[kind] = {"unit": data.get("readingUnit") if data else None, "stations": stations, "readings": readings}
         print(f"{kind}: {len(stations)} stations, {len(readings):,} readings")
     (RAW / f"weather_{date}.json").write_text(json.dumps(out), encoding="utf-8")

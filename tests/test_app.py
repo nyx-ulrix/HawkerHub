@@ -19,9 +19,17 @@ from app import create_app  # noqa: E402
 from hawkerhub import profiles  # noqa: E402
 from hawkerhub.db import mongo_db, sql_conn  # noqa: E402
 
+# Why this test matters: the other suites test each database on its own.
+# This one goes through the real Flask app (routes, sessions, error mapping)
+# with Flask's test client, so no server or browser is needed, and then
+# reads both databases directly to confirm each request did what it says.
+# PW is the shared password of the seed accounts made by etl/load.py.
 DEMO_ID = "11111111-1111-4111-8111-111111111111"   # the fixed demo member created by etl/load.py
 PW = "hawker123"
 # any of these keys in a public answer fails the test
+# Exact stall and centre coordinates stay on the server (near-me runs in
+# MariaDB's sp_stalls_near and only distances come back), so every public
+# response is scanned at every depth for a key that could carry a position.
 COORD_KEYS = {"latitude", "longitude", "lat", "lon", "geom", "geometry", "coordinates", "location"}
 TAG = uuid.uuid4().hex[:8]
 
@@ -40,6 +48,8 @@ def run(query: str, params=()) -> None:
         conn.commit()
 
 
+# Walks nested dicts and lists, so a coordinate hidden deep inside a
+# response (for example inside a centre object inside a stall card) is caught.
 def keys_anywhere(value) -> set[str]:
     """Every dict key at any depth of a JSON value."""
     if isinstance(value, dict):
@@ -104,6 +114,9 @@ def public_checks(c, sid: int, cid: int, slot_id: int) -> None:
         assert not leaked, (url, "coordinates in response", leaked)
     print(f"PASS {len(endpoints)} public endpoints: 200, documented keys, no coordinates")
 
+    # Beyond status codes: the search ranks name matches first, a stall card has
+    # exactly the documented fields (no more, so nothing leaks; no fewer, so the
+    # frontend never reads undefined), and near-me accepts a postal code.
     j = get(c, "/api/stalls?q=laksa")
     assert j["results"] and "laksa" in j["results"][0]["stall_name"].lower(), "name matches must come first"
     assert set(j["results"][0]) == set(card), set(j["results"][0]) ^ set(card)
@@ -114,6 +127,8 @@ def public_checks(c, sid: int, cid: int, slot_id: int) -> None:
     assert j["stalls"] and j["stalls"][0]["rank_in_centre"] == 1 and isinstance(j["centre"]["is_sheltered"], bool)
     print("PASS search ranks name matches first, near-me resolves a postal code, centre stalls are ranked")
 
+    # Errors must be JSON with an "error" key, never Flask's HTML error page,
+    # because the frontend always parses the body as JSON.
     for url in ("/api/stalls/99999999", "/api/centres/99999999", "/api/slots/99999999", "/api/nope",
                 "/api/stalls/99999999/reviews", "/api/stalls/99999999/slots"):
         assert "error" in get(c, url, 404), url
@@ -123,6 +138,10 @@ def public_checks(c, sid: int, cid: int, slot_id: int) -> None:
     get(c, "/api/nearby?address=069184&radius=7", 400)
     print("PASS unknown ids and paths are 404 JSON, bad near-me input is 400 JSON")
 
+    # Paths outside /api serve the built React app (web/dist) and fall back to
+    # index.html so client-side routes work on refresh. Without a build the app
+    # answers 503 with the build command instead of a confusing 404. DIST is
+    # swapped for a missing folder to test that branch, then put back.
     real = app_pkg.DIST
     try:
         app_pkg.DIST = Path(__file__).parent / "no-such-dist"
@@ -148,6 +167,9 @@ def auth_checks(c, cleanup: list) -> None:
     assert get(c, "/api/me")["user"] is None
     print("PASS login (wrong password 400, right password sets the session), /api/me, logout")
 
+    # Each write registers its undo first, so cleanup runs even if a later
+    # assertion fails. The check on password_hash reads the database directly:
+    # the stored value must be a bcrypt hash ($2...), never the password.
     email = f"apitest-{TAG}@example.com"
     cleanup.append(("throwaway user", lambda: run("DELETE FROM app_user WHERE email = %s", (email,))))
     body = {"email": email, "display_name": f"apitest{TAG}", "password": "secret123"}
@@ -170,6 +192,8 @@ def review_checks(c, sid: int, cleanup: list) -> None:
     dish = one("SELECT d.name FROM stall_dish sd JOIN dish d ON d.dish_id = sd.dish_id WHERE sd.stall_id = %s LIMIT 1", (sid,))
     call(c, "POST", f"/api/stalls/{sid}/review", {"score": 4}, 400)
 
+    # Undo removes the review from both stores and rebuilds the profile, since
+    # a raw delete bypasses the API path that would normally rebuild it.
     def drop_review():  # no-op if the API delete below ran
         """Clean up the test review in both stores."""
         doc = mongo_db()["reviews"].find_one_and_delete({"user_id": DEMO_ID, "stall_id": sid, "source": "user"})
@@ -180,6 +204,10 @@ def review_checks(c, sid: int, cleanup: list) -> None:
 
     rv = call(c, "POST", f"/api/stalls/{sid}/review",
               {"score": 4, "title": "api test", "body": "first visit, solid", "dish_tags": [dish["name"]] if dish else []})["review"]
+    # The cross-store link is checked in both directions: rating.review_doc_id
+    # holds the document's ObjectId, and the document's rating_ref holds the
+    # rating_id. Either half missing would be one of the two orphan shapes the
+    # consistency sweep repairs.
     oid = ObjectId(rv["review_id"])
     row = one("SELECT rating_id, score, review_doc_id FROM rating WHERE user_id = %s AND stall_id = %s", (DEMO_ID, sid))
     doc = mongo_db()["reviews"].find_one({"_id": oid})
@@ -187,6 +215,9 @@ def review_checks(c, sid: int, cleanup: list) -> None:
     assert rv["score"] == 4 and rv["can_delete"] and rv["edit_history"] == [] and rv["created_at"].endswith("+00:00")
     print(f"PASS review created: rating {row['rating_id']} <-> document {oid}")
 
+    # Posting again is an edit, not a second review: the same rating row and
+    # document are updated (one review per user per stall), and the old body is
+    # kept in edit_history.
     rv = call(c, "POST", f"/api/stalls/{sid}/review", {"score": 5, "title": "api test", "body": "second visit, better",
                                                        "dish_tags": []})["review"]
     doc = mongo_db()["reviews"].find_one({"_id": oid})
@@ -195,6 +226,8 @@ def review_checks(c, sid: int, cleanup: list) -> None:
     assert doc["score"] == 5 and row2["score"] == 5 and row2["rating_id"] == row["rating_id"] == doc["rating_ref"]
     print("PASS review edited: both stores updated, edit_history grew, same rating row and document")
 
+    # Replies are embedded inside the review document and can nest. Replying to
+    # a reply id that does not exist is a 404, an empty body a 400.
     assert call(c, "POST", f"/api/reviews/{oid}/replies", {"body": "top-level reply"}) == {"ok": True}
     mine = get(c, f"/api/stalls/{sid}")["my_review"]
     parent = mine["replies"][0]["reply_id"]
@@ -206,6 +239,7 @@ def review_checks(c, sid: int, cleanup: list) -> None:
     assert mine["replies"][0]["replies"][0]["body"] == "nested reply" and mine["replies"][0]["author"]
     print("PASS reply and nested reply appear in the review feed")
 
+    # Delete must clear both stores; a second delete of the same id is a 404.
     assert call(c, "DELETE", f"/api/reviews/{oid}") == {"ok": True}
     call(c, "DELETE", f"/api/reviews/{oid}", status=404)
     assert mongo_db()["reviews"].find_one({"_id": oid}) is None
@@ -215,6 +249,8 @@ def review_checks(c, sid: int, cleanup: list) -> None:
 
 def favourite_tag_checks(c, sid: int, cleanup: list) -> None:
     """Favourite on/off, add a tag, duplicate tag refused."""
+    # The undo restores whatever favourite state the demo user had before, so
+    # the test leaves seed data exactly as it found it.
     was_fav = get(c, f"/api/stalls/{sid}")["is_favourite"]
     cleanup.append(("favourite", lambda: run(
         "INSERT IGNORE INTO favourite (user_id, stall_id) VALUES (%s, %s)" if was_fav else
@@ -237,6 +273,8 @@ def favourite_tag_checks(c, sid: int, cleanup: list) -> None:
 
 def preorder_checks(c, cleanup: list) -> None:
     """Book and cancel a pre-order; the seat count goes up and back down."""
+    # Find a future slot with free seats at a stall that has something to sell,
+    # via the v_slot_availability view (seats_left, is_future).
     slot = one("SELECT v.slot_id, v.stall_id FROM v_slot_availability v WHERE v.is_future = 1 AND v.seats_left > 0 "
                "AND EXISTS (SELECT 1 FROM stall_dish sd WHERE sd.stall_id = v.stall_id AND sd.is_available = 1) "
                "ORDER BY v.opens_at LIMIT 1")
@@ -251,6 +289,8 @@ def preorder_checks(c, cleanup: list) -> None:
     booked = lambda: one("SELECT booked FROM collection_slot WHERE slot_id = %s", (slot["slot_id"],))["booked"]  # noqa: E731
     before = booked()
     menu = get(c, f"/api/slots/{slot['slot_id']}", keys=("slot", "menu"))["menu"]
+    # An empty order is refused by the procedure's own SIGNAL, and the API
+    # passes that message through unchanged as a 400.
     j = call(c, "POST", f"/api/slots/{slot['slot_id']}/preorders", {"items": []}, 400)
     assert j["error"] == "A pre-order must contain at least one item", j
     pid = call(c, "POST", f"/api/slots/{slot['slot_id']}/preorders",
@@ -265,6 +305,8 @@ def preorder_checks(c, cleanup: list) -> None:
             cur.execute("DELETE FROM preorder WHERE preorder_id = %s", (pid,))
             conn.commit()
     cleanup.append(("pre-order", drop_preorder))
+    # The seat counter on collection_slot is the proof the booking went through
+    # sp_book_preorder: it rose by one, and cancelling must lower it again.
     assert booked() == before + 1
     mine = next(p for p in get(c, "/api/me/preorders", keys=("preorders",))["preorders"] if p["preorder_id"] == pid)
     assert mine["status"] == "confirmed" and mine["items"][0]["quantity"] == 2 and mine["centre_name"]
@@ -279,6 +321,10 @@ def preorder_checks(c, cleanup: list) -> None:
 def admin_checks(c, cid: int, cleanup: list) -> None:
     """Admin access control, then each admin write path and the rule behind its 400."""
     login(c, "demo@hawkerhub.sg")
+    # Access control first: a member gets 403 and a logged-out client 401 on
+    # admin endpoints. Each admin write after that is paired with the database
+    # rule that rejects its bad input, so the 400s are known to come from the
+    # schema (UNIQUE, CHECK, SIGNAL) and the API maps them to readable errors.
     for method, url in (("GET", "/api/admin/stalls"), ("POST", "/api/insights/refresh"), ("GET", "/api/admin/consistency")):
         call(c, method, url, status=403)
     call(c, "POST", "/api/auth/logout")
@@ -299,6 +345,8 @@ def admin_checks(c, cid: int, cleanup: list) -> None:
     new = call(c, "POST", "/api/admin/stalls", {"centre_id": cid, "unit_number": f"T-{TAG}", "name": name,
                                                 "trade_type": "cooked_food", "is_active": True})["stall_id"]
 
+    # The admin API creates a stall profile in MongoDB too, so cleanup removes
+    # that document along with the SQL rows.
     def drop_stall():  # children first, then the stall and its profile
         """Delete the test stall and everything that points at it."""
         for table in ("stall_dish", "collection_slot", "stall_grade_history", "stall_tag", "favourite", "rating", "stall"):
@@ -313,6 +361,9 @@ def admin_checks(c, cid: int, cleanup: list) -> None:
     call(c, "PATCH", f"/api/admin/stalls/{new}", {"trade_type": "bogus"}, 400)  # ck_stall_trade_type
     print(f"PASS stall {new} created, duplicate unit 400, edited, bad trade type 400")
 
+    # Grades go through sp_record_grade: a grade outside A to D trips the CHECK,
+    # and a second grade on the same day trips uq_grade_hist_event. Neither may
+    # change the cached grade on the stall row.
     assert call(c, "POST", f"/api/admin/stalls/{new}/grade",
                 {"hygiene_grade": "B", "demerit_points": 6, "awarded_on": "2026-09-01"}) == {"ok": True}
     call(c, "POST", f"/api/admin/stalls/{new}/grade", {"hygiene_grade": "E", "awarded_on": "2026-09-02"}, 400)
@@ -321,6 +372,8 @@ def admin_checks(c, cid: int, cleanup: list) -> None:
     assert get(c, f"/api/admin/stalls/{new}")["stall"]["grades"][0]["hygiene_grade"] == "B"
     print("PASS grade recorded (stall + history), bad grade and same-day regrade 400")
 
+    # PUT on a menu entry is an upsert: the first call inserts the stall_dish
+    # row, the second updates it in place.
     url = f"/api/admin/stalls/{new}/menu/{dish_id}"
     call(c, "PUT", url, {"price": 4.5, "is_signature": True, "is_available": True})
     call(c, "PUT", url, {"price": 5, "is_signature": False, "is_available": True})
@@ -342,6 +395,7 @@ def admin_checks(c, cid: int, cleanup: list) -> None:
     assert one("SELECT is_active FROM stall WHERE stall_id = %s", (new,))["is_active"] == 0
     print("PASS stall deactivated")
 
+    # Closures are per centre, so the test first makes sure its window is free.
     clash = one("SELECT 1 AS x FROM centre_closure WHERE centre_id = %s AND starts_on < '2031-01-09' AND ends_on > '2031-01-06'", (cid,))
     assert clash is None, "test closure window is already taken"
     closures = f"/api/admin/centres/{cid}/closures"
@@ -365,6 +419,9 @@ def main() -> None:
     app = create_app()
     app.testing = True
     c = app.test_client()
+    # A stall the demo user has not reviewed, so the review checks start clean.
+    # Cleanup runs in reverse order (last write undone first), the same way a
+    # stack unwinds, so children are removed before the rows they point to.
     st = one("SELECT s.stall_id, s.centre_id FROM stall s WHERE s.is_active = 1 AND NOT EXISTS "
              "(SELECT 1 FROM rating r WHERE r.stall_id = s.stall_id AND r.user_id = %s) ORDER BY s.stall_id LIMIT 1", (DEMO_ID,))
     slot = one("SELECT slot_id FROM collection_slot ORDER BY slot_id LIMIT 1")

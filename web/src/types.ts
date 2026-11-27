@@ -1,5 +1,9 @@
 // Shapes of the JSON the API returns (see docs/api.md). Dates are ISO strings.
 
+// These types are compile-time only: TypeScript trusts that the server sends these shapes and does not
+// check them at runtime. When an endpoint changes in app/routes.py or app/admin.py, update the type here
+// and the matching entry in docs/api.md together.
+
 /** Admin and stall_owner can open the back office. */
 export type Role = "member" | "moderator" | "stall_owner" | "admin";
 /** NEA hygiene grade; A is best. */
@@ -22,6 +26,8 @@ export interface Photo {
   credit: string | null;
 }
 
+// The common stall shape every list uses (search, centre, leaderboard), so one row component can show any of them.
+// It joins MariaDB columns (grade, rating summary, cheapest dish) with the first photo from MongoDB.
 /** One stall in any list. `raw_mean` is the plain average score. */
 export interface StallCard {
   stall_id: number;
@@ -84,6 +90,7 @@ export interface CentreDetail {
 /** Replies nest to any depth. */
 export interface Reply { reply_id: string; author: string; body: string; created_at: string; replies: Reply[] }
 
+// review_id is the MongoDB ObjectId as a hex string; score comes from the MariaDB rating row it links to.
 /** A MongoDB review joined with its MariaDB score. */
 export interface Review {
   review_id: string;
@@ -166,6 +173,7 @@ export interface Dish { dish_id: number; name: string; romanised_name: string | 
 export interface DishInput { name: string; romanised_name?: string | null; description?: string | null }
 export interface AdminMenu { stall: AdminStall; menu: MenuItem[]; dishes: Dish[] }
 export interface AdminSlot { slot_id: number; opens_at: string; closes_at: string; capacity: number; booked: number; is_future: boolean }
+// Mirrors find_orphans() in hawkerhub/consistency.py: the two ways a review can be half written across the stores.
 /** Ratings with a missing review (`sql_orphans`) and reviews with no rating (`mongo_orphans`). */
 export interface ConsistencyReport {
   sql_orphans: { rating_id: number; user_id: string; stall_id: number; review_doc_id: string }[];

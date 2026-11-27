@@ -63,6 +63,8 @@ def sha256(path: Path) -> str:
         return hashlib.file_digest(f, "sha256").hexdigest()
 
 
+# Downloads are pinned to an exact version and hash so every teammate runs
+# the same database builds, and a corrupted or tampered zip is never used.
 def download(name: str) -> Path:
     """Download a package zip (reused if already valid); a .part file is renamed only after the hash matches."""
     url, digest = PACKAGES[name]
@@ -170,6 +172,9 @@ def start() -> None:
         spawn("mariadb", [str(binary("mariadbd")), f"--defaults-file={mariadb_ini()}", "--console"])
     if not listening(MONGO_PORT):
         (DATA / "mongodb").mkdir(parents=True, exist_ok=True)
+        # MongoDB runs as a one-node replica set (--replSet rs0) even locally,
+        # because change streams read the replica set's oplog: a standalone mongod
+        # has no oplog, so the profile worker could not watch `reviews` at all.
         spawn("mongodb", [str(binary("mongod")), "--dbpath", str(DATA / "mongodb"), "--port", str(MONGO_PORT),
                           "--bind_ip", "127.0.0.1", "--replSet", "rs0", "--wiredTigerCacheSizeGB", "0.5"])
     for port, what in SERVERS:
@@ -215,6 +220,8 @@ def init_mariadb() -> None:
     print("  MariaDB data directory initialised")
 
 
+# The app connects as a separate user with rights on the hawkerhub database
+# only, never as root; root is kept for setup, backup and restore.
 def ensure_database() -> None:
     """Create the hawkerhub database and its restricted user (idempotent)."""
     import pymysql
@@ -240,6 +247,8 @@ def replset() -> None:
     except OperationFailure:
         host = f"127.0.0.1:{MONGO_PORT}" if "127.0.0.1" in MONGO_URI or "localhost" in MONGO_URI else "localhost:27017"
         client.admin.command("replSetInitiate", {"_id": "rs0", "members": [{"_id": 0, "host": host}]})
+    # A freshly initiated set holds an election first. Until this node becomes
+    # primary it refuses writes, so callers wait here instead of failing later.
     deadline = time.time() + 60                       # writes fail until the election finishes
     while not client.admin.command("hello").get("isWritablePrimary"):
         if time.time() > deadline:

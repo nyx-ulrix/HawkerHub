@@ -19,6 +19,10 @@ CENTRE_PHOTOS_JSON = ROOT / "data" / "raw" / "centre_photos.json"
 PLACES = "https://places.googleapis.com/v1"
 
 
+# Photos are display data, not facts the app reasons about, so they live in
+# MongoDB (stall_profiles.photos and centre_geo.photos) rather than in SQL.
+# fetch is a one-off step that needs an API key; its output is saved to a
+# JSON file so apply can run offline and reproducibly from the repo.
 def fetch(max_photos: int = 4) -> dict:
     """Google Maps photos of every hawker centre via the Places API (New); saved to CENTRE_PHOTOS_JSON."""
     import requests
@@ -80,6 +84,9 @@ def nea_photos(name: str, *urls: str | None) -> list[dict]:
     return out
 
 
+# Every stall in a centre shows that centre's photos: there are no per-stall
+# photos in the source data. The updates are sent as one unordered
+# bulk_write, so a single round trip covers every stall profile.
 def apply(db=None) -> int:
     """Set photos on every stall profile and centre; returns how many stall profiles changed."""
     db = mongo_db() if db is None else db

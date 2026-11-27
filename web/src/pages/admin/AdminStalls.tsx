@@ -20,6 +20,8 @@ export function AdminStalls() {
   const [text, setText] = useState(q); // what is typed; `q` is the applied filter from the URL
   useEffect(() => { setText(q); }, [q]);
   const state = useLoad(() => api.adminStalls(q), [q]);
+  // Why not a real DELETE: ratings, grade history and pre-orders reference the stall by foreign key, and
+  // that history should survive the stall closing.
   // Soft delete: the stall is only marked inactive.
   const deactivate = async (id: number, name: string) => {
     if (confirm(`Deactivate ${name}?`) && (await run(() => api.adminDeactivate(id), "Stall deactivated."))) state.reload();
@@ -63,6 +65,8 @@ export function AdminStalls() {
 type FormData = Omit<AdminStallDetail, "stall"> & { stall: AdminStall | null };
 
 /** "New stall" (no :id) and "edit stall" (with grades and deactivate). */
+// One component for both routes: with :id it loads the stall (and its grade history) for editing,
+// without it it loads only the lists the dropdowns need.
 export function AdminStallForm() {
   const { id } = useParams();
   const state = useLoad<FormData>(async () => {
@@ -100,6 +104,9 @@ function StallFields({ d, onSaved }: { d: FormData; onSaved: () => void }) {
     cuisine_id: String(s?.cuisine_id || ""), trade_type: s?.trade_type ?? "",
     monthly_rental: String(s?.monthly_rental ?? ""), is_active: s?.is_active ?? true,
   });
+  // Strings from the inputs are turned into the API's types here; empty optional fields become null so the
+  // database column is cleared rather than set to "" or 0. The admin edits also rebuild the stall's
+  // MongoDB profile on the server, so the public page shows the change straight away.
   const submit = async (e: FormEvent) => {
     e.preventDefault();
     const body: StallInput = {
@@ -147,6 +154,9 @@ function StallFields({ d, onSaved }: { d: FormData; onSaved: () => void }) {
 }
 
 /** Record a new NEA hygiene grade and list the grade history. */
+// sp_record_grade updates the stall row's cached current grade and appends to stall_grade_history in one
+// transaction, so the two never disagree. It refuses a grade dated before the one already recorded,
+// because the cached "current" grade must always be the newest.
 function GradeSection({ id, stall, grades, onSaved }: { id: string; stall: AdminStall; grades: FormData["grades"]; onSaved: () => void }) {
   const { run } = useApp();
   const [g, , bind] = useForm({ hygiene_grade: "A" as Grade, demerit_points: "0", awarded_on: "" });
@@ -188,6 +198,9 @@ function GradeSection({ id, stall, grades, onSaved }: { id: string; stall: Admin
 
 // ---- menu ----
 /** A stall's menu: edit or remove rows, or add a dish (re-adding one updates it). */
+// A menu row is stall_dish: the (stall, dish) pair with this stall's price. Saving is an upsert, so adding a
+// dish that is already on the menu updates it. Removing one is refused (foreign key error 1451, shown as a
+// toast) while a pre-order item still points at it through preorder_item's composite foreign key.
 export function AdminMenu() {
   const { id = "" } = useParams();
   const { run } = useApp();
@@ -262,6 +275,9 @@ function MenuRow({ id, m, onChange }: { id: string; m: MenuItem; onChange: () =>
 
 // ---- slots (admin and stall owners) ----
 /** Add and list collection slots. Times have no zone; the API reads them as Singapore time. */
+// Open to admins and stall owners (role_required on the server). sp_add_slot locks the stall row and
+// refuses a window that overlaps an existing slot, so two admins adding slots at once can't double up.
+// datetime-local gives no time zone; the API reads the value as Singapore time.
 export function AdminSlots() {
   const { id = "" } = useParams();
   const { run } = useApp();

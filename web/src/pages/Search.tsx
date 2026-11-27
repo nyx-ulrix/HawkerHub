@@ -9,8 +9,12 @@ export default function Search() {
   useTitle("search");
   const [params, setParams] = useSearchParams();
   const q = params.get("q")?.trim() ?? "";
+  // The search term lives in the URL (?q=) so results survive a refresh and can be shared; `text` is
+  // only the input box. The effect keeps the box in step when the user goes back or forward.
   const [text, setText] = useState(q); // typed text; `q` is what was searched
   useEffect(() => { setText(q); }, [q]);
+  // One request answers all three lists: the server runs the MariaDB FULLTEXT queries and the MongoDB
+  // $text query and returns them together. An empty term skips the request.
   const state = useLoad(() => (q ? api.search(q) : Promise.resolve(null)), [q]);
 
   const submit = (e: FormEvent) => {

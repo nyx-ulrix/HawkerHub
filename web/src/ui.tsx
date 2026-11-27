@@ -4,6 +4,9 @@ import { Link, useLocation, useSearchParams } from "react-router-dom";
 import { ApiError } from "./api";
 import type { Photo, User } from "./types";
 
+// Nothing here calls fetch: data comes from api.ts and every page gets the same few building blocks,
+// so loading states, errors, toasts and dates look and behave the same everywhere.
+
 // ---- app context ----
 type FlashKind = "ok" | "error";
 interface AppCtx {
@@ -13,11 +16,15 @@ interface AppCtx {
   /** Run an API call; on failure flash the server's message and resolve undefined. */
   run: <T>(fn: () => Promise<T>, okMsg?: string | ((r: T) => string)) => Promise<T | undefined>;
 }
+// One context for the whole app instead of a state library: the only shared state is who is logged
+// in and the toast queue, and both change rarely.
 export const App = createContext<AppCtx>(null as unknown as AppCtx); // <Shell> in main.tsx provides the value
 /** Read the shared session, toasts and run() helper. */
 export const useApp = () => useContext(App);
 
 /** Toasts: at most four, each removed after 4 s (8 s for errors). */
+// The id mixes the time with a random part so two toasts in the same millisecond still get unique keys.
+// slice(-3) keeps the newest three before adding one, so the stack never grows past four.
 export function useFlashes() {
   const [items, setItems] = useState<{ id: number; msg: string; kind: FlashKind }[]>([]);
   const dismiss = useCallback((id: number) => setItems((xs) => xs.filter((x) => x.id !== id)), []);
@@ -48,6 +55,7 @@ export function Flashes({ items, dismiss }: ReturnType<typeof useFlashes>) {
 
 // ---- forms ----
 /** Form state plus bind(k), which gives an input or select its value and onChange. */
+// Inputs keep their values as strings; pages convert to numbers when they build the request body.
 export function useForm<T extends Record<string, unknown>>(init: T) {
   const [f, setF] = useState(init);
   const bind = (k: keyof T) => ({
@@ -59,6 +67,11 @@ export function useForm<T extends Record<string, unknown>>(init: T) {
 
 // ---- loading ----
 /** Runs `load` on mount and when `deps` change. reload() fetches again after a write. */
+// How a page loads data: `const st = useLoad(() => api.getStall(id), [id])`, then `<Loaded state={st}>`.
+// - deps works like a useEffect dependency list: a new id or ?sort= fetches again.
+// - The `live` flag guards against a race: if the user moves on before an old request answers, that
+//   late answer is ignored instead of replacing the newer page's data.
+// - Old data stays visible during a reload, so a write followed by reload() doesn't blank the page.
 export function useLoad<T>(load: () => Promise<T>, deps: unknown[]) {
   const [state, setState] = useState<{ data?: T; error?: Error }>({});
   const [tick, setTick] = useState(0); // bumped by reload()
@@ -75,6 +88,7 @@ export function useLoad<T>(load: () => Promise<T>, deps: unknown[]) {
 }
 
 /** Shows loading, 404, a log-in link for 401, the error message, or children(data). */
+// The 401 link passes the current path as router state so the login page can send the user back here.
 export function Loaded<T>({ state, children }: { state: { data?: T; error?: Error }; children: (d: T) => ReactNode }) {
   const loc = useLocation();
   const err = state.error;
@@ -109,6 +123,7 @@ export function useTitle(t: string | undefined) {
 
 // ---- display helpers ----
 /** Average rating as text stars, e.g. ★★★½☆ 3.6 · 12. */
+// Rounds down to whole stars and adds a half star from .5 up; the exact mean is shown beside it.
 export function Stars({ mean, count }: { mean: number | null | undefined; count?: number }) {
   if (mean === null || mean === undefined) return <span className="stars"><small>no ratings yet</small></span>;
   const full = Math.floor(mean);
@@ -185,6 +200,8 @@ export function Photos({ photos, alt }: { photos: Photo[]; alt: string }) {
 export const money = (n: number | string | null | undefined) => (n === null || n === undefined ? "" : `$${Number(n).toFixed(2)}`);
 
 // Dates are always shown in Singapore time; unparseable text is shown as is.
+// The API sends ISO timestamps. Formatting with an explicit Asia/Singapore time zone means a visitor
+// whose computer is set to another zone still sees hawker opening times and slots in local SG time.
 const sgFormat = (opts: Intl.DateTimeFormatOptions) => {
   const f = new Intl.DateTimeFormat("en-GB", { ...opts, timeZone: "Asia/Singapore" });
   return (iso: string | null | undefined) => {
@@ -200,4 +217,5 @@ export const fmtDateTime = sgFormat({ ...day, ...time }); // 25 Sep 2026, 12:30
 export const fmtTime = sgFormat(time); // 12:30
 
 /** Roles that see the Admin link (the API does the real check). */
+// Stall owners count as staff because they manage their own collection slots.
 export const isStaff = (u: User | null | undefined) => !!u && (u.role === "admin" || u.role === "stall_owner");

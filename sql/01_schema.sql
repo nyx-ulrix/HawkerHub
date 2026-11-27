@@ -49,9 +49,21 @@ DROP TABLE IF EXISTS hawker_centre;
 -- ============================================================================
 -- 2. TABLES, KEYS AND CONSTRAINTS (parents before children)
 --    Money is DECIMAL, user ids are CHAR(36) UUIDs, times are Singapore time (+08:00).
+--    Normal form: every table is in BCNF (each determinant is a key) except four deliberate,
+--    controlled copies, kept for read speed and always written in the same transaction as their source:
+--      stall.hygiene_grade / demerit_points / grade_awarded_on  newest row of stall_grade_history (sp_record_grade)
+--      collection_slot.booked                                     count of live bookings (sp_book_preorder / sp_cancel_preorder)
+--      preorder.total_amount                                      SUM of its items (sp_book_preorder / sp_recalc_preorder_total)
+--      mv_stall_scores                                            snapshot of v_stall_scores (sp_refresh_stall_scores)
+--    Integrity: 33 CHECK constraints in total, the 32 named ck_* below plus the json_valid CHECK that MariaDB
+--    adds by itself to the JSON column mv_stall_scores.histogram. CHECKs only see one row, so rules that
+--    compare rows (no overlapping windows, seats left) live in the procedures of section 3.
 -- ============================================================================
 
 -- 2.1 hawker_centre: one row per NEA hawker centre; geom is a POINT for distance search.
+--     latitude/longitude are kept next to geom on purpose: they are what the API returns and what the
+--     CHECKs can range-test, while geom is what the spatial functions need. The ETL writes both from the
+--     same pair of numbers, so they cannot drift.
 CREATE TABLE hawker_centre (
     centre_id            INT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
     nea_dataset_ref      VARCHAR(32)   NOT NULL,       -- serial_no in the NEA closure dataset
@@ -77,6 +89,9 @@ CREATE TABLE hawker_centre (
 ) ENGINE=InnoDB;
 
 -- 2.2 centre_closure: cleaning or works closures, [starts_on, ends_on) half-open.
+--     Half-open windows let two back-to-back closures share a boundary date without counting as an overlap.
+--     ix_closure_centre (centre_id, starts_on, ends_on) serves both the overlap test in sp_add_closure and the
+--     "closed today" lookups in the views. CASCADE: a closure means nothing without its centre.
 --     Overlapping windows are refused by sp_add_closure (a CHECK cannot compare rows).
 CREATE TABLE centre_closure (
     closure_id  INT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
@@ -93,6 +108,9 @@ CREATE TABLE centre_closure (
 ) ENGINE=InnoDB;
 
 -- 2.3 cuisine: recursive hierarchy (Hainanese under Chinese) through parent_cuisine_id.
+--     An adjacency list (one parent column) instead of a closure table: the tree is small and changes rarely,
+--     and recursive CTEs (sp_cuisine_descendants, v_cuisine_tree) walk it on demand.
+--     ON DELETE SET NULL: deleting a parent turns its children into top-level cuisines instead of deleting them.
 CREATE TABLE cuisine (
     cuisine_id        INT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
     parent_cuisine_id INT UNSIGNED,
@@ -105,6 +123,12 @@ CREATE TABLE cuisine (
 ) ENGINE=InnoDB;
 
 -- 2.4 stall: one food stall in a centre; opening hours and photos live in MongoDB stall_profiles.
+--     fk_stall_centre is RESTRICT: a centre with stalls cannot vanish and take ratings and bookings with it.
+--     fk_stall_cuisine is SET NULL: a stall survives losing its cuisine label.
+--     The grade columns cache the newest stall_grade_history row (see the note in section 2); ck_stall_grade_date
+--     and sp_record_grade keep the cache honest. uq_stall_licence still allows many NULL licences (NULLs never clash).
+--     Indexes: (centre_id, is_active) for a centre's stall list, (cuisine_id, is_active) for the cuisine filter,
+--     hygiene_grade for the grade filter, and FULLTEXT on name for the search box.
 CREATE TABLE stall (
     stall_id          INT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
     centre_id         INT UNSIGNED NOT NULL,
@@ -140,6 +164,8 @@ CREATE TABLE stall (
 ) ENGINE=InnoDB;
 
 -- 2.5 stall_grade_history: append-only log of NEA grades, written by sp_record_grade.
+--     uq_grade_hist_event allows one award per stall per day, so a repeated import of the same award fails
+--     instead of silently doubling the history.
 CREATE TABLE stall_grade_history (
     grade_event_id BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
     stall_id       INT UNSIGNED      NOT NULL,
@@ -167,6 +193,9 @@ CREATE TABLE dish (
 ) ENGINE=InnoDB;
 
 -- 2.7 stall_dish: M:M stall <-> dish with this stall's price; target of preorder_item's composite FK.
+--     price depends on the whole key (stall, dish), which is why it sits on the link table and not on dish.
+--     fk_stall_dish_dish is RESTRICT: a dish still on any menu cannot be removed from the catalogue.
+--     ix_stall_dish_dish answers "which stalls sell this dish" (the PK only helps when stall_id is known).
 CREATE TABLE stall_dish (
     stall_id     INT UNSIGNED NOT NULL,
     dish_id      INT UNSIGNED NOT NULL,
@@ -193,6 +222,9 @@ CREATE TABLE tag (
 ) ENGINE=InnoDB;
 
 -- 2.9 app_user: accounts; user_id is a UUID made by the database.
+--     A UUID key is not sequential, so ids in URLs and review documents do not reveal the user count and
+--     cannot be guessed by counting. ck_user_hash_not_plain is a last line of defence: a bug that tried to
+--     store a raw password would be refused by the database itself.
 CREATE TABLE app_user (
     user_id          CHAR(36)     NOT NULL DEFAULT (UUID()) PRIMARY KEY,
     email            VARCHAR(255) COLLATE utf8mb4_general_ci NOT NULL,   -- case-insensitive, like citext
@@ -213,6 +245,7 @@ CREATE TABLE app_user (
 ) ENGINE=InnoDB;
 
 -- 2.10 stall_tag: M:M stall <-> tag, recording who tagged it and when.
+--      tagged_by is SET NULL on user delete: the community tag stays even when its author leaves.
 CREATE TABLE stall_tag (
     stall_id  INT UNSIGNED NOT NULL,
     tag_id    INT UNSIGNED NOT NULL,
@@ -228,6 +261,11 @@ CREATE TABLE stall_tag (
 ) ENGINE=InnoDB;
 
 -- 2.11 rating: one user's 1-5 score for one stall; the review text is in MongoDB (review_doc_id).
+--      The score lives here because it needs keys, a UNIQUE vote rule and joins for ranking; the free text,
+--      photos and reply threads are document-shaped, so they live in MongoDB. review_doc_id is the
+--      cross-store link (a 24-hex ObjectId, shape checked by ck_rating_doc_id); MongoDB holds the reverse link
+--      in rating_ref. No FK can span two databases, so hawkerhub/consistency.py checks the link instead.
+--      ix_rating_stall (stall_id, score) covers the per-stall aggregates without touching the table rows.
 CREATE TABLE rating (
     rating_id     BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
     user_id       CHAR(36)         NOT NULL,
@@ -261,6 +299,8 @@ CREATE TABLE favourite (
 ) ENGINE=InnoDB;
 
 -- 2.13 collection_slot: pre-order pick-up window [opens_at, closes_at) with a capacity.
+--      booked is a stored counter, not a COUNT over preorder, so the capacity test is one locked row read.
+--      ck_slot_booked is the backstop if any code path forgot the lock: the database refuses an oversell.
 --      Overlapping slots are refused by sp_add_slot.
 CREATE TABLE collection_slot (
     slot_id   BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
@@ -280,6 +320,9 @@ CREATE TABLE collection_slot (
 ) ENGINE=InnoDB;
 
 -- 2.14 preorder: a booking; the composite FK stops it pointing at another stall's slot.
+--      fk_preorder_user and fk_preorder_stall are RESTRICT: bookings are money records, so deleting a user or
+--      stall with bookings fails rather than erasing them. uq_preorder_stall exists only as the parent key
+--      for preorder_item's composite FK (preorder_id alone is already unique).
 CREATE TABLE preorder (
     preorder_id  BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
     user_id      CHAR(36)        NOT NULL,
@@ -306,6 +349,9 @@ CREATE TABLE preorder (
 
 -- 2.15 preorder_item: one line of a preorder; the composite FK to stall_dish allows only
 --      dishes the stall sells. unit_price is frozen at booking time.
+--      Together the two composite FKs force item.stall_id = preorder.stall_id = stall_dish.stall_id, so an
+--      order at one stall can never contain another stall's dish. unit_price is copied (not joined) so a later
+--      menu price change does not rewrite past bills. uq_item_dish_per_order: one line per dish, use quantity.
 CREATE TABLE preorder_item (
     preorder_item_id BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
     preorder_id      BIGINT UNSIGNED NOT NULL,
@@ -324,6 +370,8 @@ CREATE TABLE preorder_item (
 
 -- 2.16 mv_stall_scores: stored copy of v_stall_scores (MariaDB has no materialised views),
 --      rebuilt by sp_refresh_stall_scores.
+--      The JSON column type makes MariaDB add its own json_valid CHECK as well as the named ck_mv_histogram.
+--      ix_mv_bayesian (DESC) serves the leaderboard ORDER BY bayesian_score DESC LIMIT n straight from the index.
 CREATE TABLE mv_stall_scores (
     stall_id       INT UNSIGNED PRIMARY KEY,
     stall_name     VARCHAR(150) NOT NULL,
@@ -339,9 +387,18 @@ CREATE TABLE mv_stall_scores (
 -- ============================================================================
 -- 3. STORED PROCEDURES: each runs in its own transaction and rolls back on any error.
 --    Rule violations raise SQLSTATE 45000 with a readable message.
+--    Error handling: DECLARE EXIT HANDLER FOR SQLEXCEPTION ... ROLLBACK; RESIGNAL undoes every write of the
+--    call and then re-raises the original error, so the caller sees the real message and no partial state.
+--    Lock order: each procedure locks exactly one parent row first (centre, stall, slot or preorder) with
+--    SELECT ... FOR UPDATE, then reads and writes its children. Callers of the same parent queue on that row,
+--    and since no procedure holds two parent locks there is no lock cycle to deadlock on.
 -- ============================================================================
 
 -- 3.1 sp_add_closure: add a closure window for a centre, refusing overlaps.
+--     Why lock the parent: under REPEATABLE READ the overlap COUNT is a plain snapshot read and would not block
+--     a second session inserting the same window at the same moment. Locking the centre row first makes the
+--     two sessions run one after the other, so the second one sees the first one's row and is refused.
+--     Overlap test for half-open windows: existing.starts_on < new.ends_on AND existing.ends_on > new.starts_on.
 CREATE PROCEDURE sp_add_closure(
     IN p_centre_id INT UNSIGNED, IN p_starts_on DATE, IN p_ends_on DATE,
     IN p_reason VARCHAR(20), IN p_remarks VARCHAR(255), OUT p_closure_id INT UNSIGNED)
@@ -393,6 +450,11 @@ END;
 
 -- 3.3 sp_book_preorder: book a slot and its items in one transaction.
 --     p_items_json: [{"dish_id":7,"quantity":2}, ...]
+--     Concurrency: the FOR UPDATE on the slot row is the queue. Two buyers of the last seat both reach step 1;
+--     one waits until the other commits, then reads booked = capacity and gets 'Slot is full'.
+--     Failure at any step (unknown slot, full slot, dish not sold or sold out, bad quantity CHECK) jumps to the
+--     EXIT handler, which rolls back the header and any items already inserted: a booking is all or nothing.
+--     The JSON shape check runs before START TRANSACTION because nothing has been written yet.
 CREATE PROCEDURE sp_book_preorder(
     IN p_user_id CHAR(36), IN p_slot_id BIGINT UNSIGNED, IN p_items_json JSON,
     OUT p_preorder_id BIGINT UNSIGNED)
@@ -450,6 +512,9 @@ BEGIN
 END;
 
 -- 3.4 sp_cancel_preorder: cancel the user's own booking and free its seat.
+--     user_id is part of the WHERE, so a user can only cancel their own booking (a wrong user looks like
+--     'not found' and learns nothing). The status is updated and the seat returned in one transaction;
+--     'booked > 0' keeps the counter from going below zero even if data was edited by hand.
 CREATE PROCEDURE sp_cancel_preorder(IN p_preorder_id BIGINT UNSIGNED, IN p_user_id CHAR(36))
 BEGIN
     DECLARE v_slot_id BIGINT UNSIGNED;
@@ -471,6 +536,8 @@ BEGIN
 END;
 
 -- 3.5 sp_recalc_preorder_total: recompute total_amount from the items.
+--     A single UPDATE is atomic on its own, so this one has no transaction of its own and joins the caller's.
+--     COALESCE(..., 0) covers an order whose items were all removed.
 CREATE PROCEDURE sp_recalc_preorder_total(IN p_preorder_id BIGINT UNSIGNED)
 BEGIN
     UPDATE preorder SET total_amount = COALESCE(
@@ -479,6 +546,9 @@ BEGIN
 END;
 
 -- 3.6 sp_record_grade: update the stall's grade and add a history row together.
+--     The FOR UPDATE inside EXISTS locks the stall row before the date test, so two imports for one stall
+--     cannot interleave. ROW_COUNT() is 0 both for a missing stall and for an identical re-send of the same
+--     grade, hence the combined message; either way nothing is written.
 CREATE PROCEDURE sp_record_grade(
     IN p_stall_id INT UNSIGNED, IN p_grade CHAR(1), IN p_demerits SMALLINT UNSIGNED, IN p_awarded_on DATE)
 BEGIN
@@ -499,6 +569,10 @@ BEGIN
 END;
 
 -- 3.7 sp_upsert_rating: insert or update a user's vote for a stall and return the rating id.
+--     One statement, so it is atomic without a transaction of its own; the API commits it before the MongoDB
+--     write (see app/reviews.py). ON DUPLICATE KEY fires on uq_rating_user_stall. LAST_INSERT_ID(rating_id) is
+--     the MariaDB idiom that makes LAST_INSERT_ID() return the existing row's id on the update path too.
+--     COALESCE keeps the current review_doc_id when the caller passes NULL (a score-only vote).
 CREATE PROCEDURE sp_upsert_rating(
     IN p_user_id CHAR(36), IN p_stall_id INT UNSIGNED, IN p_score TINYINT UNSIGNED,
     IN p_review_doc_id CHAR(24), OUT p_rating_id BIGINT UNSIGNED)
@@ -512,6 +586,8 @@ BEGIN
 END;
 
 -- 3.8 sp_refresh_stall_scores: rebuild mv_stall_scores in one transaction.
+--     DELETE + INSERT inside one transaction: other sessions keep reading the old snapshot (InnoDB MVCC) until
+--     COMMIT, so a reader never sees an empty or half-filled table. A failure rolls back to the old snapshot.
 CREATE PROCEDURE sp_refresh_stall_scores()
 BEGIN
     DECLARE EXIT HANDLER FOR SQLEXCEPTION BEGIN ROLLBACK; RESIGNAL; END;
@@ -537,6 +613,10 @@ BEGIN
 END;
 
 -- 3.10 sp_stalls_near: active stalls within a radius in metres, nearest first.
+--      This is what the live "near me" endpoint calls. ST_Distance_Sphere gives great-circle metres on lat/long.
+--      A distance predicate cannot use the SPATIAL index, so the distance is worked out for every active stall's
+--      centre; that is cheap at this data size (a few thousand stalls). MongoDB's $geoNear version of this
+--      query exists only for the benchmark (bench/bench.py).
 CREATE PROCEDURE sp_stalls_near(IN p_lat DECIMAL(9,6), IN p_lon DECIMAL(9,6), IN p_radius_m INT, IN p_limit INT)
 READS SQL DATA
 BEGIN
@@ -569,6 +649,9 @@ SELECT cuisine_id, parent_cuisine_id, name, region, depth, breadcrumb, root_id F
 
 -- 4.2 v_stall_scores: Bayesian score (n*mean + m*C) / (n + m), C = global mean, m = 5.
 --     Same formula as the MongoDB pipeline.
+--     Why Bayesian: a stall with one 5-star vote should not outrank one with 200 votes averaging 4.6. Each stall
+--     is pulled towards the global mean C as if it had m = 5 extra average votes; the pull fades as n grows.
+--     Stalls with no ratings get exactly C. The LEFT JOIN keeps them, and the histogram is a JSON object of counts.
 CREATE VIEW v_stall_scores AS
 WITH prior AS (
     SELECT AVG(score) AS global_mean, 5.0 AS m FROM rating
@@ -596,6 +679,9 @@ SELECT s.stall_id,
  WHERE s.is_active = 1;
 
 -- 4.3 v_stall_directory: the main read model (stall, centre, cuisine, scores, tags, open today).
+--     A plain (not materialised) view, so it is always current. is_suspended and centre_open_today are worked
+--     out from CURDATE() with the same half-open test as the closure table. The scalar subqueries (favourites,
+--     tags, cheapest dish) are each served by an index on stall_id, so they stay cheap per row.
 CREATE VIEW v_stall_directory AS
 SELECT s.stall_id,
        s.name              AS stall_name,
@@ -629,6 +715,8 @@ SELECT s.stall_id,
   LEFT JOIN v_stall_scores sc ON sc.stall_id = s.stall_id;
 
 -- 4.4 v_stall_rank_in_centre: window functions for rank in centre, overall rank and percentile.
+--     RANK leaves gaps after ties (1,1,3) inside a centre; DENSE_RANK does not (1,1,2) for the overall rank.
+--     vs_centre_mean is how far a stall sits above or below its own centre's average.
 CREATE VIEW v_stall_rank_in_centre AS
 SELECT d.centre_id, d.centre_name, d.stall_id, d.stall_name, d.cuisine_name, d.hygiene_grade,
        d.raw_mean, d.bayesian_score, d.review_count,
@@ -660,6 +748,9 @@ SELECT cs.slot_id, cs.stall_id, s.name AS stall_name, cs.opens_at, cs.closes_at,
   JOIN stall s ON s.stall_id = cs.stall_id;
 
 -- 4.7 v_hygiene_vs_sentiment: rating stats per hygiene grade (does sentiment track hygiene?).
+--     MEDIAN is only a window function in MariaDB, so it is computed per grade in the inner query and then
+--     picked with MAX in the GROUP BY (every row of a grade carries the same median). The LEFT JOIN keeps graded
+--     stalls with no ratings in the stall count.
 CREATE VIEW v_hygiene_vs_sentiment AS
 SELECT g.hygiene_grade,
        COUNT(DISTINCT g.stall_id)      AS stalls,

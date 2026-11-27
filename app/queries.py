@@ -8,6 +8,10 @@ from __future__ import annotations
 import re
 from pathlib import Path
 
+# Why the SQL lives in a .sql file: markers and teammates can read and run
+# every query the API uses in one place (and in a SQL client), and the
+# Python code stays free of long string literals. Queries keep %s
+# placeholders, so values are always sent as parameters, never pasted in.
 PATH = Path(__file__).resolve().parent.parent / "sql" / "03_app_queries.sql"
 _NAME = re.compile(r"^--\s*name:\s*(\w+)\s*$")  # a line such as "-- name: stall_menu"
 
@@ -34,6 +38,8 @@ def parse(text: str) -> dict[str, str]:
     return out
 
 
+# Parsed once at import. A duplicate or empty block fails here, at startup,
+# rather than on the first request that needs it.
 Q = parse(PATH.read_text(encoding="utf-8"))
 
 

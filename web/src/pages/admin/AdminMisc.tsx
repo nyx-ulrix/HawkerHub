@@ -9,6 +9,8 @@ import { Loaded, fmtDay, useApp, useForm, useLoad, useTitle } from "../../ui";
 export const Kicker = ({ children }: { children?: ReactNode }) => <p className="kicker"><Link to="/admin">admin</Link>{children}</p>;
 
 /** Admin home: a menu for admins, a hint for stall owners, a note for everyone else. */
+// This page needs no API call, so it reads the role from the app context. The role only picks which
+// links to show; each linked page's API calls are where access is actually checked.
 export function AdminIndex() {
   useTitle("admin");
   const { user } = useApp();
@@ -75,6 +77,8 @@ export function AdminDishes() {
 }
 
 /** One editable row of the dish catalogue. */
+// Each row owns its own form state, so editing one dish doesn't touch the others. The parent keys rows
+// on the dish's JSON, so after a reload a changed dish remounts with the saved values.
 function DishRow({ d, onSaved }: { d: Dish; onSaved: () => void }) {
   const { run } = useApp();
   const [f, , bind] = useForm({ name: d.name, romanised_name: d.romanised_name ?? "", description: d.description ?? "" });
@@ -124,6 +128,9 @@ export function AdminCentres() {
 }
 
 /** Schedule and list a centre's closures. After an add only the remarks box clears. */
+// Dates come from <input type="date"> as YYYY-MM-DD. A closure is the half-open window [starts_on, ends_on),
+// so ck_closure_bounded requires ends_on after starts_on, and sp_add_closure refuses a window that overlaps
+// an existing one (a CHECK can't compare rows). The reason list matches ck_closure_reason.
 export function AdminClosures() {
   const { id = "" } = useParams();
   const { run } = useApp();
@@ -171,6 +178,12 @@ export function AdminClosures() {
 
 // ---- ratings & reviews check ----
 /** Lists ratings (MariaDB) and reviews (MongoDB) missing their other half; "repair" cleans them up. */
+// A review is split across two stores: the score is a MariaDB rating row (review_doc_id points to the
+// text) and the text is a MongoDB document (rating_ref points back). No transaction spans both, so a
+// crash between the two writes can leave half a review. This page lists the two shapes of orphan:
+// - a rating whose review_doc_id names a missing document (repair sets the pointer to NULL, keeping the score);
+// - a document with no rating row, matched by rating_ref or by the (user, stall) pair (repair deletes it).
+// Repair is safe to run twice: the second run finds nothing to do.
 export function AdminConsistency() {
   useTitle("admin — ratings & reviews check");
   const { run } = useApp();

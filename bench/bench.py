@@ -24,6 +24,12 @@ from pymongo import DESCENDING, WriteConcern
 from hawkerhub import pipelines
 from hawkerhub.db import mongo_db, sql_conn
 
+# Method: each question is answered once the relational way and once the
+# document way, on the same data, so the report compares like with like.
+# Warm-up runs fill the buffer pool / WiredTiger cache and the query plan
+# caches first, so the timed runs measure steady-state reads rather than
+# the first cold disk read. p50 is the headline figure because a mean is
+# pulled about by the odd slow run; p95 shows that tail.
 N, WARMUPS = 30, 3
 OUT = ROOT / "bench" / "results"
 CENTRE_LAT, CENTRE_LON, RADIUS_M, LIMIT = 1.28036, 103.84479, 1500, 20   # Chinatown Complex, a dense area
@@ -46,6 +52,7 @@ def timed(fn, n: int = N, warmups: int = WARMUPS) -> dict:
         t0 = time.perf_counter()
         returned = fn()
         samples.append((time.perf_counter() - t0) * 1000)
+    # Nearest-rank p95: with n = 30 this is the 29th fastest sample.
     samples.sort()
     return {"p50_ms": round(statistics.median(samples), 3), "p95_ms": round(samples[max(0, int(round(0.95 * n)) - 1)], 3),
             "mean_ms": round(statistics.fmean(samples), 3), "min_ms": round(samples[0], 3), "max_ms": round(samples[-1], 3),
@@ -126,6 +133,10 @@ def main() -> None:
     results["counts"] = counts
     print("data:", counts)
 
+    # Four ways to get the same top 20: compute on read or read a precomputed
+    # copy, in each store. This measures the read side of the denormalisation
+    # trade-off; the write side is the refresh (sp_refresh_stall_scores) or the
+    # profile rebuild that keeps the copy current.
     # (a) leaderboard: scores computed on read vs precomputed
     def mongo_live_leaderboard():
         """Leaderboard computed on read with the Bayesian pipeline."""
@@ -145,6 +156,8 @@ def main() -> None:
     results["a_explain_sql"] = cur.fetchall()
     print("(a) done")
 
+    # The page data the relational way (several queries, joins) against the one
+    # stall_profiles document that embeds the same facts.
     # (b) stall page, for the stall with the most reviews (worst case for the SQL joins)
     busiest = profiles.find_one({}, {"_id": 1, "scores.review_count": 1}, sort=[("scores.review_count", DESCENDING)])
     sid = busiest["_id"]
@@ -168,6 +181,9 @@ def main() -> None:
     results["b_stall_id"] = sid
     print("(b) done")
 
+    # The live near-me endpoint uses MariaDB's sp_stalls_near. The $geoNear
+    # pipeline is run here only, as a benchmark of the 2dsphere alternative;
+    # the app never calls it.
     # (c) proximity: stalls within 1.5 km, plus Mongo's explain
     geo_pipeline = pipelines.stalls_near(CENTRE_LON, CENTRE_LAT, RADIUS_M, LIMIT)
     c = {
@@ -201,6 +217,10 @@ def main() -> None:
     results["e_hygiene"] = e
     print("(e) done")
 
+    # Writes are timed one by one (not as a batch) because that is how the app
+    # writes: one review per request. Stalls the user has not rated are picked
+    # so every SQL call is a real INSERT, not the cheaper update branch of the
+    # upsert, and the asserts stop the run rather than touch real reviews.
     # (f) writes: one user rates 200 unrated stalls (always an insert), then everything is deleted
     cur.execute("SELECT user_id FROM app_user ORDER BY user_id LIMIT 1")
     uid = cur.fetchone()["user_id"]
@@ -226,6 +246,8 @@ def main() -> None:
         assert cur.rowcount == 200
         return samples
 
+    # w=majority waits until the write is acknowledged as durable, the closest
+    # match to a committed SQL transaction, so neither side gets a free ride.
     majority = reviews.with_options(write_concern=WriteConcern(w="majority"))   # durable, like a SQL commit
 
     def mongo_writes():

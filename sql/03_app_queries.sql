@@ -1,6 +1,9 @@
 -- HawkerHub: every SQL statement the JSON API runs (MariaDB 11).
 -- app/queries.py loads each `-- name: x` block as queries.x; comment lines are dropped.
 -- %s is a bound parameter; {} becomes one %s per value for an IN list.
+-- Values are always bound as parameters by the driver, never pasted into the text, so user input cannot
+-- change a query's shape (no SQL injection). The few pieces that are spliced in (sort keys, WHERE
+-- fragments, IN-list placeholders) all come from this file, never from the request.
 -- Not a script: fill in the %s and paste into .localdb\mariadb\bin\mariadb -h127.0.0.1 -P3307 -uhawkerhub -phawkerhub hawkerhub
 
 
@@ -68,6 +71,8 @@ d.is_active = 1
 
 -- name: stall_search_name
 -- Keyword filter: the stall name or one of its dishes matches. Parameters: the BOOLEAN MODE query twice.
+-- Both sides use a FULLTEXT index (ix_stall_name_ft, ix_dish_name_ft) instead of LIKE '%word%', which
+-- could not use an index and would scan every row.
 (MATCH(s.name) AGAINST (%s IN BOOLEAN MODE)
  OR d.stall_id IN (SELECT sd.stall_id
                      FROM stall_dish sd JOIN dish di ON di.dish_id = sd.dish_id
@@ -179,6 +184,8 @@ SELECT closure_id, starts_on, ends_on, reason, remarks
 
 -- name: centre_ranked
 -- One centre's stalls with their rank in the centre (filtered before the window, so it is fast).
+-- The window runs over one centre's rows only, so RANK() here equals rank_in_centre in v_stall_rank_in_centre
+-- without ranking every stall in Singapore first.
 SELECT d.*, RANK() OVER (ORDER BY d.bayesian_score DESC) AS rank_in_centre
   FROM v_stall_directory d
  WHERE d.centre_id = %s AND d.is_active = 1
@@ -232,10 +239,14 @@ DELETE FROM favourite WHERE user_id = %s AND stall_id = %s;
 
 -- name: out_rating_id
 -- OUT parameter of sp_upsert_rating (PyMySQL names it @_<procedure>_<position>).
+-- Read on the same connection straight after the CALL: session variables are per connection.
 SELECT @_sp_upsert_rating_4 AS rating_id;
 
 -- name: rating_delete_by_doc
 -- Delete the rating row of a deleted MongoDB review (by ObjectId hex).
+-- Step 2 of the delete protocol (MongoDB document first, then this row); ix_rating_doc makes it an index lookup.
+-- If this step never runs, the row is left pointing at a missing document, which hawkerhub/consistency.py
+-- finds and repairs by clearing review_doc_id.
 DELETE FROM rating WHERE review_doc_id = %s;
 
 
@@ -303,6 +314,8 @@ SELECT hygiene_grade, stalls, ratings, mean_score, sd_score, median_score, mean_
 
 -- name: mv_top20
 -- Leaderboard: top 20 stalls by Bayesian score from the stored snapshot mv_stall_scores.
+-- Reads the snapshot so the sort runs over stored scores instead of recomputing every stall's aggregate;
+-- the join to the live view only adds the display columns.
 SELECT d.stall_id, d.stall_name, d.unit_number, d.centre_id, d.centre_name, d.cuisine_name,
        d.hygiene_grade, m.raw_mean, m.review_count, d.cheapest_dish, d.centre_open_today
   FROM mv_stall_scores m
@@ -363,6 +376,7 @@ UPDATE stall
 
 -- name: stall_deactivate
 -- Soft delete: hide the stall but keep its ratings, grades and pre-orders.
+-- A hard DELETE would be refused anyway while pre-orders exist (fk_preorder_stall is RESTRICT).
 UPDATE stall SET is_active = 0 WHERE stall_id = %s;
 
 -- name: dishes_all

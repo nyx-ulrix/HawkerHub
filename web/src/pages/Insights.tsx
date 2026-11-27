@@ -4,6 +4,8 @@ import * as api from "../api";
 import { Loaded, NotFound, Stars, Thumb, fmtDateTime, fmtDay, useApp, useLoad, useTitle } from "../ui";
 
 /** Report by :section; none = the index, unknown = 404. */
+// One route with a :section param instead of five routes, so the shared header and back link live in
+// one place. Each report loads its own data only when it is shown.
 export default function Insights() {
   const { section } = useParams();
   const body = !section ? <Index /> : section === "hygiene" ? <Hygiene /> : section === "top" ? <Top />
@@ -69,6 +71,10 @@ function Hygiene() {
 }
 
 /** Leaderboard snapshot from `refreshed_at`; admins can rebuild it. */
+// The leaderboard reads mv_stall_scores, a table that stands in for a materialised view (MariaDB has
+// none). It is a snapshot: new reviews don't move it until sp_refresh_stall_scores runs again, which
+// is why the page shows refreshed_at. The refresh button is shown to admins only, and the endpoint
+// itself is admin-only.
 function Top() {
   useTitle("top rated stalls");
   const { user, run } = useApp();

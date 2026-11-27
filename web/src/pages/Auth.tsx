@@ -6,6 +6,9 @@ import type { User } from "../types";
 import { useApp, useForm, useTitle } from "../ui";
 
 /** Runs a log-in call, stores the user, then goes back to the page in router state `from`. */
+// Shared by both forms because register also logs the new member in (the server sets the cookie).
+// `from` is set by the "Log in" links in <Loaded> and the pre-order page. Only paths starting with "/"
+// are followed, so a crafted router state can't send the user to another site after login.
 function useSignIn() {
   const { setUser, run } = useApp();
   const loc = useLocation();
@@ -48,6 +51,8 @@ export function Login() {
 }
 
 /** New member form; registering also logs the user in. */
+// The HTML attributes (minLength, pattern) only give quick feedback; the server validates the same
+// rules again because a request can skip this form entirely.
 export function Register() {
   useTitle("register");
   const [busy, signIn] = useSignIn();

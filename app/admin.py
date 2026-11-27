@@ -1,6 +1,11 @@
 """Admin JSON endpoints under /api/admin (admin role; slots also allow stall owners).
 
 Most validation is in the database: procedures SIGNAL and constraints reject, app/__init__.py makes that a 400.
+
+Write order for admin edits: the SQL change commits first, then refresh() rebuilds the affected stalls'
+MongoDB profiles so the public pages show the edit at once. MariaDB is the source of truth here, so if the
+rebuild fails the edit still stands and the profile catches up on the stall's next rebuild.
+Every route is wrapped by role_required, so a visitor gets 401 and a non-admin member gets 403.
 """
 
 from __future__ import annotations
@@ -22,8 +27,15 @@ DISH_FIELDS = ("name", "romanised_name", "description")
 admin_only = role_required("admin")
 
 
+# Read-modify-write without a lock: two admins editing the same stall at once means the last save wins.
+# That is acceptable for an admin form; a version column would be the upgrade if it ever mattered.
 def merged(fields: tuple, b: dict, base: dict) -> tuple:
-    """Body values over `base` for every column ("" -> NULL, bool -> 1/0), so PATCH is partial."""
+    """Body values over `base` for every column ("" -> NULL, bool -> 1/0), so PATCH is partial.
+
+    The UPDATE statements set every column, so a field the client left out must be filled from the
+    current row (`base`); otherwise it would be overwritten with NULL. An empty string from a form field
+    becomes NULL, so an optional column such as cuisine_id can be cleared.
+    """
     out = []
     for k in fields:
         v = b[k] if k in b else base.get(k)
@@ -33,7 +45,11 @@ def merged(fields: tuple, b: dict, base: dict) -> tuple:
 
 
 def stall_or_404(stall_id: int) -> dict:
-    """The raw stall row (inactive included), or 404."""
+    """The raw stall row (inactive included), or 404.
+
+    Unlike routes.stall_or_404 (the public directory view), this reads the stall table itself, so an
+    admin can still open and edit a deactivated stall.
+    """
     row = fetch_one(sql.admin_stall, (stall_id,))
     if not row:
         raise ApiError("Stall not found.", 404)
@@ -56,6 +72,7 @@ def sgt_naive(value) -> datetime:
 
 
 # ---- stalls ---------------------------------------------------------------------------------
+# Create, edit and soft-delete stalls, record hygiene grades, edit menus and add collection slots.
 @bp.get("/stalls")
 @admin_only
 def stalls():
@@ -68,6 +85,8 @@ def stalls():
 def stall_create():
     """Add a new stall to a centre (admin)."""
     b = body()
+    # The three NOT NULL columns get a clear message here; the rest (unique unit number in the centre, a
+    # valid trade type, a centre that exists) is refused by the schema and mapped to a sentence.
     if not (b.get("centre_id") and text(b, "unit_number") and text(b, "name")):
         raise ApiError("Centre, unit number and name are required.")
     stall_id = execute(sql.stall_insert, merged(STALL_FIELDS, b, {"is_active": 1}))
@@ -95,7 +114,12 @@ def stall_edit(stall_id: int):
 @bp.post("/stalls/<int:stall_id>/deactivate")
 @admin_only
 def stall_deactivate(stall_id: int):
-    """Soft delete: is_active = 0, history kept."""
+    """Soft delete: is_active = 0, history kept.
+
+    A hard DELETE would cascade away the stall's ratings and be refused by the RESTRICT foreign keys of its
+    pre-orders, and the cascade would not reach its MongoDB reviews. Deactivating keeps every row and
+    document consistent, and the public lists and searches filter on is_active = 1.
+    """
     stall_or_404(stall_id)
     execute(sql.stall_deactivate, (stall_id,))
     refresh([stall_id])
@@ -109,8 +133,11 @@ def stall_grade(stall_id: int):
     stall_or_404(stall_id)
     b = body()
     grade = text(b, "hygiene_grade").upper()
+    # Checked here for a clear message; ck_grade_hist_grade and ck_stall_grade would refuse it anyway.
     if grade not in ("A", "B", "C", "D"):
         raise ApiError("Grade must be A, B, C or D.")
+    # The procedure locks the stall row, refuses a grade dated before the current one (no back-dating),
+    # then updates the stall's copy of the grade and inserts the history row; both or neither are written.
     with sql_conn() as conn, conn.cursor() as cur:  # stall row + history row in one transaction
         cur.callproc("sp_record_grade", (stall_id, grade, b.get("demerit_points") or 0, b.get("awarded_on") or None))
         conn.commit()
@@ -131,6 +158,8 @@ def stall_menu(stall_id: int):
 def menu_put(stall_id: int, dish_id: int):
     """Add a dish to the menu or update its price/flags (upsert)."""
     stall_or_404(stall_id)
+    # The price range is ck_stall_dish_price's job; an unknown dish id fails the foreign key (1452).
+    # Old pre-orders are unaffected by a price change: their items keep the unit_price frozen at booking.
     b = body()
     execute(sql.stall_dish_upsert, (stall_id, dish_id, b.get("price"), 1 if b.get("is_signature") else 0,
                                     1 if b.get("is_available", True) else 0))
@@ -141,7 +170,12 @@ def menu_put(stall_id: int, dish_id: int):
 @bp.delete("/stalls/<int:stall_id>/menu/<int:dish_id>")
 @admin_only
 def menu_delete(stall_id: int, dish_id: int):
-    """Remove a dish from the menu; refused (1451) while a pre-order still uses it."""
+    """Remove a dish from the menu; refused (1451) while a pre-order still uses it.
+
+    preorder_item references stall_dish through the composite key (stall_id, dish_id) with ON DELETE
+    RESTRICT, so the database itself protects the booking history. Marking the dish unavailable is the
+    way to take it off sale while it has bookings.
+    """
     execute(sql.stall_dish_delete, (stall_id, dish_id))
     refresh([stall_id])
     return {"ok": True}
@@ -155,6 +189,7 @@ def stall_slots(stall_id: int):
     if request.method == "GET":
         return {"slots": fetch_all(sql.stall_all_slots, (stall_id,))}
     b = body()
+    # The browser may send times with a zone; the database stores naive Singapore time, so convert first.
     try:
         opens, closes = sgt_naive(b.get("opens_at")), sgt_naive(b.get("closes_at"))
     except ValueError:
@@ -169,6 +204,8 @@ def stall_slots(stall_id: int):
 
 
 # ---- dishes ---------------------------------------------------------------------------------
+# The shared dish catalogue. A dish is defined once (name, romanised name) and linked to many stalls
+# through stall_dish, which holds each stall's own price.
 @bp.route("/dishes", methods=["GET", "POST"])
 @admin_only
 def dishes():
@@ -194,6 +231,8 @@ def dish_edit(dish_id: int):
 
 
 # ---- centres / closures ---------------------------------------------------------------------
+# Cleaning and repair closures. Overlap between two rows can't be a CHECK (a CHECK sees one row), so it is
+# tested inside sp_add_closure while the centre row is locked, which makes concurrent adds queue up.
 @bp.get("/centres")
 @admin_only
 def centres():
@@ -223,6 +262,7 @@ def closures(centre_id: int):
 
 
 # ---- consistency ----------------------------------------------------------------------------
+# The manual version of the worker's sweep: see the two orphan shapes and repair them on demand.
 @bp.route("/consistency", methods=["GET", "POST"])
 @admin_only
 def consistency_report():

@@ -8,6 +8,8 @@ export default function Centre() {
   const { id = "" } = useParams();
   const [params] = useSearchParams();
   const sortParam = params.get("sort") ?? undefined; // undefined = server default
+  // Sorting is done by the server (in Python, from a fixed list of keys; unknown keys fall back to rank),
+  // so ?sort= is part of the load deps: clicking a column header changes the URL and fetches again.
   const state = useLoad(() => api.getCentre(id, sortParam), [id, sortParam]);
   useTitle(state.data?.centre.name);
 

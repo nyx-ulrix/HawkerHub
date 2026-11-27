@@ -9,6 +9,10 @@ import { Loaded, Photos, Stars, fmtDay, money, scoreStars, useApp, useLoad, useT
 const DAYS: Day[] = ["mon", "tue", "wed", "thu", "fri", "sat", "sun"];
 
 /** One stall: photos, menu, grades, hours, tags, favourite button and paged reviews. */
+// Where the data comes from: the stall row, grades, menu and rating summary are MariaDB; photos, opening
+// hours and top dishes come from the MongoDB stall_profiles read model; review text and replies come
+// from the MongoDB reviews collection. The page loads the stall and the review page separately so
+// paging through reviews doesn't refetch the whole stall.
 export default function Stall() {
   const { id = "" } = useParams();
   const [params] = useSearchParams();
@@ -20,6 +24,8 @@ export default function Stall() {
   const reviews = useLoad(() => api.getReviews(id, page), [id, page, user?.user_id]);
   // Tag choices are only for members.
   const meta = useLoad(() => (user ? api.getMeta() : Promise.resolve(null)), [!!user]);
+  // A review changes both the rating summary (stall) and the list (reviews), so both reload. The server
+  // rebuilds the stall profile straight after a review write, so the reload sees the new numbers.
   const refresh = () => { stall.reload(); reviews.reload(); };
   useTitle(stall.data?.stall.stall_name);
 
@@ -178,6 +184,8 @@ function MemberActions({ d, tags, onChange }: { d: StallDetail; tags: Tag[]; onC
 }
 
 /** Write a review or edit your own (`mine`); ticked dishes become dish_tags. */
+// One review per member per stall (a unique index in MongoDB and a primary key on the rating row), so
+// posting again edits the existing review; the server keeps the old body in edit_history.
 function ReviewForm({ stallId, menu, mine, onSaved }: { stallId: number; menu: MenuItem[]; mine: Review | null; onSaved: () => void }) {
   const { run } = useApp();
   const [score, setScore] = useState(mine?.score ?? 5);
@@ -237,6 +245,8 @@ function ReplyForm({ reviewId, parentId, onDone }: { reviewId: string; parentId?
 }
 
 /** A reply thread; renders one level, then itself for each reply's replies. */
+// Replies are nested inside the review document in MongoDB, so a thread of any depth arrives in one
+// read and is drawn by this component calling itself.
 function Replies({ items, reviewId, onChange }: { items: Reply[]; reviewId: string; onChange: () => void }) {
   const { user } = useApp();
   return (
@@ -253,6 +263,8 @@ function Replies({ items, reviewId, onChange }: { items: Reply[]; reviewId: stri
 }
 
 /** One review with its photos, edit history, delete button and replies. */
+// can_delete is worked out by the server (author, moderator or admin). Showing the button is only a hint;
+// the DELETE endpoint checks the same rule.
 function ReviewCard({ r, onChange }: { r: Review; onChange: () => void }) {
   const { user, run } = useApp();
   const remove = async () => {

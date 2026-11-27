@@ -8,6 +8,17 @@ from __future__ import annotations
 from pymongo import ASCENDING, DESCENDING, GEOSPHERE, TEXT
 from pymongo.database import Database
 
+# MongoDB is schemaless by default; a $jsonSchema validator gives back the type and range checks that MariaDB
+# gets from column types and CHECKs, so a buggy writer is refused at the database and not only in Python.
+# Why each rule:
+#   required        the fields every reader relies on; optional ones (title, photos, replies) may be absent.
+#   stall_id int    must match MariaDB stall.stall_id exactly; a string "12" would silently never join.
+#   user_id pattern a CHAR(36) UUID like app_user.user_id, so the cross-store (user, stall) pair can be matched.
+#   rating_ref      long/int/null: null only for the short moment before the SQL id is known (bulk loads).
+#   score 1..5      the same range as ck_rating_score, so both stores agree on what a valid vote is.
+#   body minLength  an empty review is refused here as well as in the API.
+#   location        a GeoJSON Point with exactly two numbers, the shape a 2dsphere index needs.
+#   replies         left as a plain array: replies nest to any depth, which $jsonSchema cannot describe neatly.
 # The text half of a rating; rating_ref = rating.rating_id; source is "user" (the seed data uses it too) or "import" (reserved for bulk imports).
 REVIEW_SCHEMA = {
     "bsonType": "object",
@@ -39,6 +50,9 @@ REVIEW_SCHEMA = {
     },
 }
 
+# This is a read model: every field is derived from MariaDB plus the reviews collection, so the validator
+# mainly guards the rebuild code. recent_reviews maxItems 5 caps the document size, and source_version is
+# required because the version guard in hawkerhub/profiles.py compares it on every write.
 # One denormalised page per stall, _id = stall_id; built by hawkerhub/profiles.py.
 PROFILE_SCHEMA = {
     "bsonType": "object",
@@ -60,6 +74,7 @@ PROFILE_SCHEMA = {
 }
 
 # One GeoJSON Feature per hawker centre, as published by NEA, plus photos and a map link.
+# properties is left open (any object) because it is NEA's own attribute set and is stored as published.
 CENTRE_GEO_SCHEMA = {
     "bsonType": "object",
     "required": ["centre_id", "type", "geometry", "properties", "ingested_at"],
@@ -80,6 +95,8 @@ def apply(db: Database) -> None:
     for name in COLLECTIONS:
         db.drop_collection(name)
 
+    # validationLevel strict checks every insert and update (not only documents that were valid before);
+    # the default validationAction "error" rejects the write instead of only logging it.
     db.create_collection("reviews", validator={"$jsonSchema": REVIEW_SCHEMA}, validationLevel="strict")
     reviews = db["reviews"]
     # a stall's reviews, newest first
@@ -95,11 +112,17 @@ def apply(db: Database) -> None:
         name="ix_text", weights={"title": 5, "dish_tags": 3, "body": 1}, default_language="english",
         language_override="text_language",  # `language` is the UI locale (en/zh/ms), not a stemmer name
     )
+    # 2dsphere on each review's point (reviews near a place); the live near-me search does not use it
     reviews.create_index([("location", GEOSPHERE)], name="ix_geo")
+    # find the review that belongs to a SQL rating id (the reverse of rating.review_doc_id); sparse leaves out
+    # documents that have no rating_ref field at all
     reviews.create_index([("rating_ref", ASCENDING)], name="ix_rating_ref", sparse=True)
 
     db.create_collection("stall_profiles", validator={"$jsonSchema": PROFILE_SCHEMA})
     profiles = db["stall_profiles"]
+    # stall_profiles indexes follow the read paths: $geoNear (benchmark only, the live near-me uses MariaDB
+    # sp_stalls_near), the leaderboard sort, a centre's stalls ranked by score (equality then sort key, so the
+    # index returns them already in order), the grade filter, and name/dish text search
     profiles.create_index([("location", GEOSPHERE)], name="ix_geo")
     profiles.create_index([("scores.bayesian", DESCENDING)], name="ix_bayesian")
     profiles.create_index([("centre.centre_id", ASCENDING), ("scores.bayesian", DESCENDING)], name="ix_centre_rank")
@@ -107,6 +130,8 @@ def apply(db: Database) -> None:
     profiles.create_index([("name", TEXT), ("top_dishes.name", TEXT)], name="ix_text", weights={"name": 5, "top_dishes.name": 2})
 
     # time-series collection; readings expire after a year
+    # A time-series collection stores readings in compressed buckets per station (metaField) and time span
+    # (granularity), which suits many small append-only readings; expireAfterSeconds is the built-in TTL.
     db.create_collection(
         "weather_readings",
         timeseries={"timeField": "ts", "metaField": "station", "granularity": "minutes"},
@@ -115,5 +140,6 @@ def apply(db: Database) -> None:
     db["weather_readings"].create_index([("station.id", ASCENDING), ("ts", DESCENDING)], name="ix_station_ts")
 
     db.create_collection("centre_geo", validator={"$jsonSchema": CENTRE_GEO_SCHEMA})
+    # unique centre_id: one Feature per MariaDB centre, so the join from hawker_centre is one-to-one
     db["centre_geo"].create_index([("centre_id", ASCENDING)], name="uq_centre", unique=True)
     db["centre_geo"].create_index([("geometry", GEOSPHERE)], name="ix_geo")

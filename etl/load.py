@@ -30,6 +30,12 @@ from hawkerhub import images, profiles  # noqa: E402
 from hawkerhub.db import mongo_db, sql_conn  # noqa: E402
 from mongo import schema as mongo_schema  # noqa: E402
 
+# What is real and what is generated:
+#   real (NEA open data in data/raw): hawker centres, their coordinates, food-stall counts, cleaning and works
+#     closures, the centre GeoJSON and a day of weather readings.
+#   generated (seed 42): stalls, menus, prices, grades, users, ratings, review text, favourites, tags, pre-orders.
+# NEA does not publish per-stall reviews, so the generated part is shaped to look like a real hawker scene:
+# cuisine mix, grade mix and price ranges follow the tables below, and review counts follow a long tail.
 RAW = ROOT / "data" / "raw"
 SEED = 42                       # one random.Random(SEED) drives every choice, so runs are reproducible
 DEMO_PASSWORD = "hawker123"     # shared by every seed account (stored only as a bcrypt hash)
@@ -126,6 +132,9 @@ CUISINE_WEIGHTS = {20: 8, 6: 3, 7: 9, 8: 10, 9: 8, 10: 3, 19: 4, 2: 16, 13: 7, 1
 GRADE_WEIGHTS = {"A": 55, "B": 43, "C": 1.7, "D": 0.3}
 # added to a stall's expected score by grade, so hygiene-vs-sentiment has a real signal
 GRADE_EFFECT = {"A": 0.35, "B": 0.0, "C": -0.6, "D": -1.2}
+# This is a built-in effect: the generated ratings are made to drift with the grade, so any trend that
+# v_hygiene_vs_sentiment shows was put there by this table. It demonstrates the query, not a finding
+# about real stalls.
 
 CHINESE_OWNERS = ["Ah Hock", "Tian Tian", "Hai Kee", "Lian Kee", "Hong Kee", "Nam Sing", "Fatty", "Uncle Lim", "Ah Ma",
                   "Heng Heng", "Xin Xin", "Soon Heng", "Kim Kee", "Guan Kee", "Ah Seng", "Boon Tong Kee", "Kwang Kee",
@@ -215,6 +224,9 @@ def chunks(seq, size):
 
 def load_centres(cur) -> tuple[list[dict], list[dict]]:
     """NEA centres and closures from the CSV, plus GeoJSON-only centres; returns (centres, (centre_id, feature))."""
+    # Two NEA sources: the closures CSV (centre details plus quarterly cleaning dates) and the centres GeoJSON
+    # (the official map layer, which also lists centres missing from the CSV). The CSV is the base list; the
+    # GeoJSON is matched to it and only adds the centres the CSV lacks. utf-8-sig drops the BOM NEA adds.
     rows = list(csv.DictReader(open(RAW / "nea_hawker_centre_closures.csv", encoding="utf-8-sig")))
     geo = json.load(open(RAW / "nea_hawker_centres.geojson", encoding="utf-8"))["features"]
     centres, closures, skipped = [], [], 0
@@ -249,6 +261,8 @@ def load_centres(cur) -> tuple[list[dict], list[dict]]:
         if s and e:
             closures.append((c, s, e + timedelta(days=1), "works", (r["remarks_other_works"] or "").strip() or None))
 
+    # match each map feature to a CSV centre by postal code first (exact), then by a loosened name;
+    # unmatched features are added as new centres only when NEA marks them as existing (not planned)
     by_postal = {c["postal_code"]: c for c in centres if c["postal_code"]}
     by_name = {norm(c["name"]): c for c in centres}
     matched = []
@@ -265,6 +279,8 @@ def load_centres(cur) -> tuple[list[dict], list[dict]]:
         if c is not None:
             matched.append((c, f))
 
+    # geom is built in SQL as POINT(longitude, latitude) from the same two numbers as the plain columns,
+    # so the spatial copy and the readable copy cannot disagree (note the x = longitude order)
     cur.executemany(
         "INSERT INTO hawker_centre (nea_dataset_ref, name, address_myenv, postal_code, latitude, longitude, geom, "
         "no_of_food_stalls, no_of_market_stalls, is_sheltered, description, photo_url) "
@@ -297,6 +313,8 @@ def load_reference(cur) -> None:
     """Insert the fixed cuisines (parents set afterwards), dishes and tags."""
     cur.executemany("INSERT INTO cuisine (cuisine_id, parent_cuisine_id, name, region) VALUES (%s,%s,%s,%s)",
                     [(c[0], None, c[2], c[3]) for c in CUISINES])
+    # two passes because parent_cuisine_id is a self-referencing FK: every row must exist before any row
+    # may point at it. Fixed ids let DISHES and CUISINE_WEIGHTS refer to cuisines by number.
     cur.executemany("UPDATE cuisine SET parent_cuisine_id = %s WHERE cuisine_id = %s",
                     [(c[1], c[0]) for c in CUISINES if c[1]])
     cur.executemany("INSERT INTO dish (dish_id, name, romanised_name, description) VALUES (%s,%s,%s,%s)",
@@ -344,6 +362,9 @@ def load_stalls(cur, rng, centres, scale: float) -> list[dict]:
             cid = weighted(rng, CUISINE_WEIGHTS)
             pool = menu_pool(cid)
             sig = rng.choice(pool)
+            # demerit points follow the grade band (A has few, D many) so the stall row looks like a real
+            # NEA record; suspensions are given only to D and some C stalls, always with end > start
+            # (ck_stall_suspension), some already over, some current and some upcoming
             grade = weighted(rng, GRADE_WEIGHTS)
             demerits = {"A": rng.choice([0] * 17 + [4, 4, 6]), "B": rng.choice([4, 4, 6, 6, 6, 8, 10, 12]),
                         "C": rng.choice([10, 12, 12, 14, 16]), "D": rng.choice([16, 18, 20, 24])}[grade]
@@ -375,6 +396,7 @@ def load_stalls(cur, rng, centres, scale: float) -> list[dict]:
           s["demerit_points"], s["suspension_start"], s["suspension_end"], s["trade_type"], s["monthly_rental"],
           s["tender_awarded_on"], s["is_active"]) for s in stalls],
     )
+    # licence_no is unique and made from centre id + position, so it is a safe key to read the new ids back
     cur.execute("SELECT stall_id, licence_no FROM stall")
     ids = {r["licence_no"]: r["stall_id"] for r in cur.fetchall()}
     for s in stalls:
@@ -389,6 +411,9 @@ def load_stalls(cur, rng, centres, scale: float) -> list[dict]:
             # dish_id is the list position + 1; the price is rounded to the nearest 50 cents
             menu.append((s["stall_id"], di + 1, round(rng.uniform(lo, hi) * 2) / 2, int(di == s["signature"]), available))
         # grade history: this year's grade plus one or two earlier awards
+        # Bulk rows go in directly rather than through sp_record_grade (one call per row would be slow).
+        # The earlier awards are a year or two before the current one, so the stall row still holds the
+        # newest grade, the same rule sp_record_grade enforces for later writes.
         prev_grade = s["hygiene_grade"]
         history.append((s["stall_id"], s["hygiene_grade"], s["demerit_points"], s["grade_awarded_on"]))
         for back in (1, 2):
@@ -412,6 +437,9 @@ def load_users(cur, rng, centres, n_users: int) -> list[dict]:
               "home_postal_code": "210665", "role": "moderator"},
              {"user_id": "33333333-3333-4333-8333-333333333333", "email": "admin@hawkerhub.sg", "display_name": "admin",
               "home_postal_code": "390051", "role": "admin"}]
+    # Fixed UUIDs for the three demo accounts so the README and tests can name them. The others come from
+    # rng.getrandbits, not uuid.uuid4(), so the same seed gives the same ids on every run. bcrypt is slow on
+    # purpose, so one hash is shared instead of hashing the same password 800 times.
     seen = {u["display_name"] for u in users}
     postals = [c["postal_code"] for c in centres if c["postal_code"]]
     while len(users) < n_users:
@@ -485,10 +513,16 @@ def load_ratings(cur, mdb, rng, stalls, users, scale: float) -> int:
             # baseline + stall quality + grade effect + noise, clamped to 1..5
             mu = 3.6 + 0.6 * s["quality"] + GRADE_EFFECT[s["hygiene_grade"]] + rng.gauss(0, 0.9)
             score = max(1, min(5, int(round(mu))))
+            # quality is a hidden per-stall level, so a stall's votes agree with each other; GRADE_EFFECT is the
+            # built-in grade drift described at the top; the noise lets individual votes disagree
             created = now - timedelta(days=rng.randint(0, 730), minutes=rng.randint(0, 1440))
             doc = make_review(rng, s, score, u["user_id"], created.astimezone(timezone.utc), users)
             docs.append(doc)
             ratings.append((u["user_id"], s["stall_id"], score, str(doc["_id"]), created))
+    # Same order as the API's write protocol (app/reviews.py): the ObjectIds were made in Python first, the SQL
+    # rows are written with them, then the SQL ids are read back into rating_ref before the documents go in.
+    # Batches of 2000 keep each packet and insert_many call a sensible size; ordered=False lets MongoDB
+    # insert the rest of a batch even if one document fails, and is faster.
     for batch in chunks(ratings, 2000):
         cur.executemany("INSERT INTO rating (user_id, stall_id, score, review_doc_id, created_at) VALUES (%s,%s,%s,%s,%s)", batch)
     cur.execute("SELECT rating_id, review_doc_id FROM rating")
@@ -536,6 +570,10 @@ def load_preorders(cur, rng, stalls, users) -> None:
     except Exception as exc:
         assert "overlaps" in str(exc), exc
 
+    # Each procedure call commits on its own: the START TRANSACTION inside it ends any open transaction first.
+    # The backdating UPDATEs below therefore ride along until the next call or the final conn.commit().
+    # placed_at is moved before the slot so ck_preorder_time_order (collected_at >= placed_at) holds when the
+    # booking is marked collected; past bookings are settled as collected, no-show or cancelled.
     booked = cancelled = full = 0
     # 1-3 orders into up to 900 random slots; 'Slot is full' is expected and counted
     for slot_id, s, opens in rng.sample(slots, k=min(900, len(slots))):
@@ -577,6 +615,7 @@ def load_mongo_reference(mdb, centre_features) -> None:
         for kind, block in data.items():
             stations = block["stations"]
             docs = []
+            # stations go in the metaField, so the time-series collection buckets readings per station
             for r in block["readings"]:
                 st = stations.get(r["station"], {"id": r["station"], "name": r["station"], "location": {}})
                 loc = st.get("location") or {}
@@ -614,6 +653,7 @@ def main() -> None:
             return
 
         # parents before children, committing after each group
+        # (FKs need parent rows first; ratings need users and stalls; pre-orders need menus and users.)
         print("data:")
         centres, features = load_centres(cur)
         load_reference(cur)
@@ -629,6 +669,8 @@ def main() -> None:
         load_mongo_reference(mdb, features)
 
         # read models are built from everything above
+        # stall_profiles (MongoDB) and mv_stall_scores (MariaDB) are both derived data, so they come last;
+        # rebuild(None) rebuilds every stall's profile in one pass.
         print("read models:")
         n = profiles.rebuild(None, db=mdb)
         print(f"  stall_profiles: {n} documents, {images.apply(mdb)} given centre photos, "

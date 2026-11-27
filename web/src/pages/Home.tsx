@@ -6,6 +6,7 @@ import * as api from "../api";
 import type { NearbyResult } from "../types";
 import { Loaded, SortTh, Stars, Thumb, fmtDay, money, useApp, useForm, useLoad, useTitle } from "../ui";
 
+// Kept in step with RADII in app/routes.py; any other radius gets a 400 from /api/nearby.
 const RADII = ["500", "1000", "2000", "5000"]; // metres; the API accepts only these
 const STALL_KEYS = ["q", "cuisine", "grade", "open", "sort"];
 
@@ -44,6 +45,8 @@ export default function Home() {
 
   // Stall search (?q=&cuisine=&grade=&open=1&sort=). Empty ?q= browses the top 50; near-me wins over it.
   const searched = STALL_KEYS.some((k) => params.has(k)) && !params.has("address") && !params.has("near");
+  // useLoad compares deps by value, so the filters are joined into one string: one dep that changes
+  // whenever any filter does, instead of a list whose length would vary.
   const stallKey = searched ? STALL_KEYS.map(p).join("|") : ""; // changes when any filter does
   const stalls = useLoad(
     () => (searched ? api.getStalls({ q: p("q"), cuisine: p("cuisine"), grade: p("grade"), open: p("open"), sort: p("sort") }) : Promise.resolve(null)),
@@ -52,6 +55,8 @@ export default function Home() {
 
   // Near me: ?address=&radius=  or  ?near=me&radius=
   const nearKey = params.has("address") || params.has("near") ? [p("address"), p("near"), p("radius")].join("|") : "";
+  // The browser only sends the address or coordinates. The server geocodes an address (OneMap) and runs
+  // the MariaDB procedure sp_stalls_near, which answers stalls in distance order.
   const near = useLoad<NearbyResult | null>(async () => {
     if (!nearKey) return null;
     const radius = p("radius") || "1000";
@@ -94,6 +99,7 @@ export default function Home() {
   const useMyLocation = () => setParams({ near: "me", radius: f.radius });
 
   const totals = meta.data?.totals;
+  // The server replaces an unknown ?sort= with "rank", so the header highlight follows its answer.
   const sort = stalls.data?.sort ?? (p("sort") || "rank"); // the sort the server actually used
 
   return (

@@ -66,6 +66,10 @@ def build() -> None:
     npm("run", "build")
 
 
+# Start order matters: the databases must be up before the data check, the
+# data must exist before the worker opens its change stream, and the worker
+# runs beside Flask so stall profiles stay in step even with writes that
+# did not come through the API.
 def serve(dev: bool) -> None:
     """Databases, data, frontend, worker, then Flask in the foreground; helpers stop on exit."""
     databases_up()
@@ -92,6 +96,10 @@ def serve(dev: bool) -> None:
             child.terminate()
 
 
+# The order goes from the database outwards: raw constraints, then the
+# locking race, then the worker, then the whole API, and last the backup
+# drill. A failure in a lower layer stops the run before it confuses the
+# higher-level tests.
 def test() -> None:
     """Every test script, then a backup and restore check; stops at the first failure."""
     for script in ("tests/test_constraints.py", "tests/test_concurrency.py", "tests/test_change_stream.py",

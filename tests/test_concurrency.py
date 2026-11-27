@@ -20,12 +20,27 @@ import pymysql
 
 from hawkerhub.db import sql_conn
 
+# Why this test matters: a pre-order slot has a fixed capacity, and the
+# classic way to oversell it is a lost update. Two clients both read
+# booked = 0, both decide there is room, and both write. The test runs the
+# same race twice, once through the locking procedure and once without a
+# lock, so the difference is visible in the numbers it prints.
+#
+# Eight clients is enough to make the race real on a laptop: every thread
+# waits on a barrier and then fires at the same moment, so they really do
+# overlap inside the database rather than running one after another.
 N_CLIENTS = 8
+# The two error numbers the test expects. 1644 is what a stored procedure's
+# SIGNAL SQLSTATE '45000' surfaces as ("Slot is full"). 4025 is MariaDB's
+# CHECK constraint failure, raised here by ck_slot_booked (booked <= capacity).
+# Any other error is treated as a test failure.
 ER_SIGNAL, ER_CONSTRAINT_FAILED = 1644, 4025      # MariaDB: procedure SIGNAL, CHECK failed
 
 
 def call(cur, proc: str, args: tuple):
     """CALL proc(args..., @out) and return @out."""
+    # A procedure can return extra result sets, so they are drained with
+    # nextset() before the session variable @out is read back.
     cur.execute(f"CALL {proc}({','.join(['%s'] * len(args))}, @out)", args)
     while cur.nextset():
         pass
@@ -57,6 +72,9 @@ def race(worker) -> tuple[list, float]:
 
 def main() -> None:
     """Race 8 clients for one seat, with and without the locking procedure."""
+    # This connection only does setup, checks and cleanup. Every racing client
+    # opens its own connection below, because a row lock belongs to a
+    # transaction and a transaction belongs to one connection.
     conn = sql_conn(autocommit=True)
     cur = conn.cursor()
     cur.execute("SELECT sd.stall_id, sd.dish_id FROM stall_dish sd JOIN stall s ON s.stall_id = sd.stall_id "
@@ -65,9 +83,16 @@ def main() -> None:
     cur.execute("SELECT user_id FROM app_user ORDER BY user_id LIMIT %s", (N_CLIENTS,))
     users = [r["user_id"] for r in cur.fetchall()]
     items = f'[{{"dish_id": {dish_id}, "quantity": 1}}]'
+    # Slots are created far in the future, offset by the current time, so a
+    # rerun never collides with seed slots or with a slot left by an earlier run.
     t0 = datetime(2032, 1, 1, 12, 0) + timedelta(minutes=int(time.time()) % 100000)  # far future: no overlap with seed slots
     slots = []
     try:
+        # Part 1. sp_book_preorder starts a transaction and reads the slot with
+        # SELECT ... FOR UPDATE. That takes an exclusive row lock, so the eight
+        # calls queue on the slot row one at a time. The first sees booked = 0,
+        # inserts the preorder and its items, bumps booked and commits. Each later
+        # caller then reads the committed booked = 1 and SIGNALs 'Slot is full'.
         # Part 1: guarded (FOR UPDATE)
         safe_slot = call(cur, "sp_add_slot", (stall_id, t0, t0 + timedelta(minutes=30), 1))
         slots.append(safe_slot)
@@ -78,6 +103,11 @@ def main() -> None:
                 return call(k, "sp_book_preorder", (users[i], safe_slot, items))
 
         results, elapsed = race(guarded)
+        # What has to hold: exactly one preorder id came back, the other seven
+        # failed with the procedure's own message (not a deadlock or a timeout),
+        # the slot counter is 1 of 1, and the database holds exactly one preorder
+        # with its one item. Together that proves no seat was oversold and no
+        # half-written booking was left behind.
         winners = [r for r in results if not isinstance(r, Exception)]
         full = [r for r in results if isinstance(r, pymysql.MySQLError) and r.args[0] == ER_SIGNAL and "Slot is full" in str(r.args[1])]
         others = [r for r in results if isinstance(r, Exception) and r not in full]
@@ -95,6 +125,10 @@ def main() -> None:
               f"1 confirmed (preorder {winners[0]}), {len(full)} x 'Slot is full', booked = {row['booked']} / {row['capacity']}, "
               f"preorder rows = {len(preorders)}")
 
+        # Part 2. The same booking done the naive way in Python, with no lock and
+        # no transaction around the read and the writes (autocommit is on, so each
+        # statement commits on its own). The sleep widens the gap between the
+        # check and the write so every client reads booked = 0 before anyone writes.
         # Part 2: unsafe read-check-write
         unsafe_slot = call(cur, "sp_add_slot", (stall_id, t0 + timedelta(hours=1), t0 + timedelta(hours=1, minutes=30), 1))
         slots.append(unsafe_slot)
@@ -112,6 +146,14 @@ def main() -> None:
                 k.execute("UPDATE collection_slot SET booked = booked + 1 WHERE slot_id = %s", (unsafe_slot,))
                 return "booked"
 
+        # The CHECK constraint (ck_slot_booked: booked BETWEEN 0 AND capacity) is the
+        # last line of defence. UPDATE booked = booked + 1
+        # is atomic per row, so the second increment would make booked = 2 > capacity
+        # and ck_slot_booked rejects it. The seat is never oversold. But each client
+        # had already committed its preorder INSERT, so seven preorders exist with
+        # no seat behind them ("phantom" preorders). That is the reason the real
+        # path does the check, the insert and the increment inside one locked
+        # transaction: a constraint guards a single row, not a multi-step rule.
         # expected: all 8 insert a preorder, 1 UPDATE fits, 7 hit the CHECK, 7 phantom preorders
         results, elapsed = race(unsafe)
         booked_ok = results.count("booked")
@@ -129,6 +171,8 @@ def main() -> None:
               f"all {N_CLIENTS} saw booked = 0 and inserted a preorder; 1 UPDATE succeeded, {len(check_hits)} raised errno 4025 ck_slot_booked; "
               f"booked = {row['booked']} / {row['capacity']} (never oversold) but {phantom} phantom preorder rows were left behind")
         print("ALL CONCURRENCY CHECKS PASSED")
+    # Child rows go first (preorder_item, then preorder, then the slot) because
+    # of the foreign keys between them.
     finally:            # clean up even if an assertion failed
         if slots:
             marks = ",".join(["%s"] * len(slots))

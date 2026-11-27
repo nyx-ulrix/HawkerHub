@@ -1,6 +1,17 @@
 """Public + member JSON endpoints under /api (docs/api.md); admin ones are in app/admin.py.
 
 MariaDB holds the facts, MongoDB the flexible documents; many pages merge both by stall_id.
+
+Conventions used by every view below:
+- No ORM. Each SQL statement is a named query in sql/03_app_queries.sql (loaded by app/queries.py), and every
+  user value is passed as a %s bind parameter, so user input is never spliced into SQL text.
+- Each helper opens its own short connection and transaction. A write commits before the view returns; if
+  anything raises first, closing the connection rolls the transaction back.
+- Validation is split by who can check it best: the view checks the shape of the request (types, required
+  fields, allowed choices), and the database checks the data rules (CHECK, UNIQUE, FOREIGN KEY, SIGNAL in
+  procedures). Database refusals become friendly 400s in app/__init__.py.
+- The stall id is the join key between the stores: a SQL stall row, its MongoDB profile (_id = stall_id) and
+  its reviews (stall_id field). Pages read the facts from SQL and add photos, hours and reviews from MongoDB.
 """
 
 from __future__ import annotations
@@ -41,6 +52,7 @@ RANK_SORTS = {  # the centre page sorts in Python (~70 stalls per centre)
 
 
 # ---- helpers ------------------------------------------------------------------------------
+# Small wrappers so each view reads as "what" rather than "how": open a connection, run, convert, close.
 def _fix(row: dict) -> dict:
     """FLAGS columns 0/1 -> False/True, in place."""
     for k in FLAGS & row.keys():
@@ -63,7 +75,11 @@ def fetch_one(query: str, params=()) -> dict | None:
 
 
 def execute(query: str, params=()) -> int:
-    """One write in its own transaction; returns the new AUTO_INCREMENT id (0 if none)."""
+    """One write in its own transaction; returns the new AUTO_INCREMENT id (0 if none).
+
+    Only for single-statement writes. Multi-step writes that must be atomic go through a stored procedure
+    (sp_book_preorder, sp_record_grade, ...), which holds its own transaction and row locks.
+    """
     with sql_conn() as conn, conn.cursor() as cur:
         cur.execute(query, params)
         conn.commit()
@@ -71,7 +87,11 @@ def execute(query: str, params=()) -> int:
 
 
 def call_rows(cur, proc: str, args: tuple) -> list:
-    """CALL a procedure and drain the extra result sets, so the connection can run the next query."""
+    """CALL a procedure and drain the extra result sets, so the connection can run the next query.
+
+    A CALL returns the procedure's SELECT result plus a final status result; until all are read, the
+    connection cannot run its next statement ("commands out of sync").
+    """
     cur.callproc(proc, args)
     rows = cur.fetchall()
     while cur.nextset():
@@ -96,7 +116,12 @@ def text(b: dict, key: str) -> str:
 
 
 def boolean_query(q: str) -> str:
-    """"chicken rice!" -> "+chicken* +rice*"; word chars only, so no FULLTEXT operators get through."""
+    """"chicken rice!" -> "+chicken* +rice*"; word chars only, so no FULLTEXT operators get through.
+
+    BOOLEAN MODE: + makes every word required (AND, not OR) and * matches by prefix, so "chick" finds
+    "chicken". Keeping only word characters stops a user from slipping in -, ", ( or @ operators.
+    The result is still passed as a bind parameter.
+    """
     return " ".join(f"+{w}*" for w in re.findall(r"\w+", q))
 
 
@@ -156,7 +181,11 @@ def rows_by_id(ids: list[int]) -> dict[int, dict]:
 
 
 def geocode(address: str) -> tuple[float, float] | None:
-    """Address / postal code -> (lat, lon): OneMap first, then our hawker_centre table."""
+    """Address / postal code -> (lat, lon): OneMap first, then our hawker_centre table.
+
+    OneMap is Singapore's public geocoder. It is an outside service, so a short timeout keeps a slow reply
+    from hanging the request, and any failure falls back to matching a centre's postal code or name locally.
+    """
     try:
         r = requests.get("https://www.onemap.gov.sg/api/common/elastic/search",
                          params={"searchVal": address, "returnGeom": "Y", "getAddrDetails": "N", "pageNum": 1}, timeout=8)
@@ -175,6 +204,8 @@ def uid() -> str:
 
 
 # ---- session --------------------------------------------------------------------------------
+# Log in, register, log out, who am I. Passwords are bcrypt hashes (salted, deliberately slow); the plain
+# password is never stored, and ck_user_hash_not_plain in the schema refuses a value that is not a hash.
 def _session_user(u: dict) -> dict:
     """Log `u` in, storing only public fields (never the hash)."""
     session["user"] = {k: u[k] for k in ("user_id", "email", "display_name", "role")}
@@ -198,6 +229,7 @@ def login():
     # same message for unknown email and wrong password, so the form doesn't reveal which emails exist
     if not user or not bcrypt.checkpw(pw, user["password_hash"].encode()):
         raise ApiError("Wrong email or password.")
+    # Record the login time (last_login_at), then put the user in the signed session cookie.
     execute(sql.user_touch_login, (user["user_id"],))
     return _session_user(user)
 
@@ -212,6 +244,8 @@ def register():
     if len(pw.encode()) > 72:  # bcrypt's limit
         raise ApiError("The password is too long (at most 72 characters).")
     pw_hash = bcrypt.hashpw(pw.encode(), bcrypt.gensalt()).decode()  # "$2b$..." satisfies ck_user_hash_not_plain
+    # No "does this email exist?" SELECT first: that would race with a concurrent sign-up. The UNIQUE
+    # constraints decide atomically, and the 1062 duplicate error is turned into the right sentence.
     try:
         execute(sql.user_insert, (email, pw_hash, name, text(b, "home_postal_code") or None))
     except pymysql.IntegrityError as exc:
@@ -230,6 +264,7 @@ def logout():
 
 
 # ---- discovery ------------------------------------------------------------------------------
+# Home page, filters, near me and keyword search. All public (no login needed).
 @bp.get("/meta")
 def meta():
     """Cuisine tree, tags and site totals for the filters and the home page."""
@@ -253,7 +288,10 @@ def stalls():
     cuisine = a.get("cuisine", type=int)
     grade = a.get("grade", "").strip().upper()
     sort = a.get("sort", "rank")
+    # An unknown sort quietly falls back to rank rather than failing; it only changes the order.
     sort = sort if sort in SORTS else "rank"
+    # The SQL is assembled only from fixed fragments in 03_app_queries.sql; the request decides which
+    # fragments are used, never their text. Values go in `params` in the same order as their %s.
     where, params = [sql.stall_search_active], []  # grow together so each %s lines up with its value
     with sql_conn() as conn, conn.cursor() as cur:
         if bq:
@@ -283,6 +321,7 @@ def nearby():
     """Stalls within `radius` of lat/lon or a geocoded address, nearest first."""
     a = request.args
     radius = a.get("radius", 1000, type=int)
+    # A fixed set of radii keeps the search bounded and matches the choices offered in the UI.
     if radius not in RADII:
         raise ApiError("radius must be 500, 1000, 2000 or 5000 metres.")
     lat, lon = a.get("lat", type=float), a.get("lon", type=float)
@@ -298,6 +337,9 @@ def nearby():
         (lat, lon), label = located, address
     else:
         raise ApiError("Give an address, or lat and lon.")
+    # Distance search runs in MariaDB (ST_Distance_Sphere on hawker_centre.geom). The MongoDB $geoNear
+    # twin in hawkerhub/pipelines.py is only used by the benchmark. Then the full card rows are fetched in
+    # one IN query and put back in the procedure's nearest-first order.
     with sql_conn() as conn, conn.cursor() as cur:
         near = call_rows(cur, "sp_stalls_near", (lat, lon, radius, 50))
     by_id = rows_by_id([r["stall_id"] for r in near])
@@ -307,7 +349,12 @@ def nearby():
 
 @bp.get("/search")
 def search():
-    """Stalls and dishes via MariaDB FULLTEXT, reviews via MongoDB $text."""
+    """Stalls and dishes via MariaDB FULLTEXT, reviews via MongoDB $text.
+
+    Each store searches what it holds: names and dishes are SQL columns with FULLTEXT indexes, review text
+    is in MongoDB with the weighted ix_text index. The review hits then get their stall names from SQL in
+    one IN query, and a photo from the MongoDB profiles.
+    """
     q = request.args.get("q", "").strip()
     bq = boolean_query(q)
     stalls_, dishes, hits = [], [], []
@@ -330,12 +377,15 @@ def search():
 
 
 # ---- centre ---------------------------------------------------------------------------------
+# One hawker centre page: SQL facts (details, today's status, closures, ranked stalls) plus MongoDB
+# centre_geo (photos, map link, the original GeoJSON properties such as the completion date).
 @bp.get("/centres/<int:centre_id>")
 def centre(centre_id: int):
     """One centre: details, status, photos, closures and ranked stalls."""
     row = fetch_one(sql.centre, (centre_id,))
     if not row:
         raise ApiError("Hawker centre not found.", 404)
+    # RANK() is computed in SQL over this centre's stalls; the chosen display sort is then applied in Python.
     ranked = fetch_all(sql.centre_ranked, (centre_id,))
     sort = request.args.get("sort", "rank")
     sort = sort if sort in RANK_SORTS else "rank"
@@ -360,10 +410,13 @@ def centre(centre_id: int):
 
 
 # ---- stall ----------------------------------------------------------------------------------
+# The stall page and everything a member can do on it: review, reply, delete, save, tag.
 @bp.get("/stalls/<int:stall_id>")
 def stall(stall_id: int):
     """Everything on a stall page except the reviews list (see stall_reviews)."""
     row = stall_or_404(stall_id)
+    # One primary-key lookup on the read model, projected to the three fields this page takes from it.
+    # `or {}` covers a stall whose profile has not been built yet: the page still works, without extras.
     profile = mongo_db()["stall_profiles"].find_one({"_id": stall_id}, {"photos": 1, "top_dishes": 1, "opening_hours": 1}) or {}
     photos = [photo(p) for p in profile.get("photos") or []]
     user = current_user()
@@ -394,6 +447,8 @@ def stall(stall_id: int):
 def stall_reviews(stall_id: int):
     """One page of reviews, newest first."""
     stall_or_404(stall_id)
+    # skip/limit paging over ix_stall_recent (stall_id, created_at desc): the index gives the order, so no
+    # in-memory sort. Fine for the number of pages a stall has; a very deep page would want range paging.
     page = max(request.args.get("page", 1, type=int), 1)
     col = mongo_db()["reviews"]
     total = col.count_documents({"stall_id": stall_id})
@@ -415,6 +470,8 @@ def review_post(stall_id: int):
         raise ApiError("A score and a review body are required.")
     if not isinstance(dish_tags, list) or not all(isinstance(t, str) for t in dish_tags):
         raise ApiError("dish_tags must be a list of dish names.")
+    # The range check (1..5) is left to MariaDB's ck_rating_score so the rule lives in one place; it runs in
+    # step 2 of the write protocol, before anything is written to MongoDB (see app/reviews.py).
     oid, _ = reviews.upsert_review(uid(), row, score, text(b, "title") or None, text(b, "body"), dish_tags)
     doc = mongo_db()["reviews"].find_one({"_id": oid})
     return {"review": reviews.to_json(doc, display_names(reviews.user_ids_in([doc])), current_user())}
@@ -429,6 +486,7 @@ def reply_post(hex_id: str):
     parent = b.get("parent_reply_id") or None
     if not text(b, "body"):
         raise ApiError("A reply needs some text.")
+    # A malformed parent id can't name any reply, so it is a 404, not a crash in ObjectId().
     if parent is not None and not ObjectId.is_valid(str(parent)):
         raise ApiError("Reply not found.", 404)
     if not reviews.add_reply(oid, str(parent) if parent else None, uid(), text(b, "body")):
@@ -445,6 +503,7 @@ def review_delete(hex_id: str):
     if not doc:
         raise ApiError("Review not found.", 404)
     user = current_user()
+    # Authorisation is checked on the server from the stored author, never from the client's can_delete flag.
     if doc["user_id"] != user["user_id"] and user["role"] not in ("moderator", "admin"):
         raise ApiError("You can only delete your own reviews.", 403)
     reviews.delete_review(oid)
@@ -456,6 +515,8 @@ def review_delete(hex_id: str):
 def favourite(stall_id: int):
     """PUT adds, DELETE removes; both safe to repeat."""
     stall_or_404(stall_id)
+    # Idempotent by design: INSERT IGNORE on the (user_id, stall_id) primary key and a plain DELETE, so a
+    # double click or a retried request leaves the same state.
     add = request.method == "PUT"
     execute(sql.favourite_add if add else sql.favourite_del, (uid(), stall_id))
     return {"is_favourite": add}
@@ -476,6 +537,8 @@ def tag(stall_id: int):
 
 
 # ---- pre-orders -----------------------------------------------------------------------------
+# Book a collection slot with dishes, list and cancel bookings. The seat count is the contended resource,
+# so booking and cancelling run inside stored procedures that lock the row first (SELECT ... FOR UPDATE).
 @bp.get("/stalls/<int:stall_id>/slots")
 def slots(stall_id: int):
     """A stall's upcoming collection slots with seats left."""
@@ -504,9 +567,14 @@ def slot(slot_id: int):
 @login_required
 def book(slot_id: int):
     """Book a pre-order; sp_book_preorder does the work in one transaction."""
+    # A quick, friendly refusal for a slot that already started. It is a read without a lock, so it is
+    # only a courtesy; the seat limit itself is enforced under the row lock inside sp_book_preorder.
     if not slot_or_404(slot_id)["is_future"]:
         raise ApiError("This collection slot has already started, so it can't be booked.")
     items = body().get("items")
+    # The items go to the procedure as one JSON array (it walks them with JSON_LENGTH and JSON_VALUE), so
+    # the shape is checked here and rebuilt with only the two keys, which keeps unexpected keys out.
+    # Prices are not taken from the client: the procedure reads them from stall_dish under the lock.
     if not isinstance(items, list) or not all(isinstance(i, dict) for i in items):
         raise ApiError("items must be a list of {dish_id, quantity}.")
     items = [{"dish_id": i.get("dish_id"), "quantity": i.get("quantity")} for i in items]  # only the two expected keys
@@ -540,6 +608,9 @@ def cancel_preorder(preorder_id: int):
 
 
 # ---- insights -------------------------------------------------------------------------------
+# Read-only analytics: SQL views (hygiene vs sentiment, window-function leaderboard), the stored snapshot
+# mv_stall_scores (top 20), and a MongoDB time-series aggregation (rainfall by hour).
+# Grades and ratings are generated data with a built-in grade effect, so these charts demonstrate the queries.
 @bp.get("/insights/hygiene")
 def insights_hygiene():
     """Rating stats per NEA hygiene grade (v_hygiene_vs_sentiment)."""
@@ -548,7 +619,11 @@ def insights_hygiene():
 
 @bp.get("/insights/top")
 def insights_top():
-    """Top 20 from the materialised table, with when it was last refreshed."""
+    """Top 20 from the materialised table, with when it was last refreshed.
+
+    The snapshot is only as new as its last refresh (POST /insights/refresh), so refreshed_at is returned
+    for the page to show; this is the usual trade of freshness for a cheap read.
+    """
     rows = cards(fetch_all(sql.mv_top20))
     return {"refreshed_at": fetch_one(sql.mv_refreshed)["refreshed_at"],
             "rows": [{**r, "rank": i} for i, r in enumerate(rows, 1)]}

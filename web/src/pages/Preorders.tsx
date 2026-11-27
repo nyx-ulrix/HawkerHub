@@ -49,11 +49,14 @@ export function Preorder() {
   return (
     <Loaded state={state}>
       {({ slot, menu }) => {
+        // Preview only: prices come from the menu loaded with the slot. The server reads the current
+        // prices itself inside sp_book_preorder, so a stale page can't book at an old price.
         const total = menu.reduce((t, d) => t + (qty[d.dish_id] ?? 0) * Number(d.price), 0);
         const book = async (e: FormEvent) => {
           e.preventDefault();
           // { 12: 2, 15: 0 } -> [{ dish_id: 12, quantity: 2 }]
           const items = Object.entries(qty).filter(([, q]) => q > 0).map(([dish_id, quantity]) => ({ dish_id: Number(dish_id), quantity }));
+          // Dishes left at 0 are dropped; an empty order is stopped here to save a round trip.
           if (!items.length) return flash("Choose at least one dish.", "error");
           setBusy(true);
           const r = await run(() => api.bookPreorder(slotId, items), (x) => `Pre-order #${x.preorder_id} booked.`);
@@ -102,6 +105,8 @@ export function MyPreorders() {
   useTitle("my pre-orders");
   const { run } = useApp();
   const state = useLoad(api.getMyPreorders, []);
+  // After a successful cancel the list is fetched again so the status and the slot's freed place come
+  // from the database rather than being patched locally.
   const cancel = async (id: number) => {
     if (confirm(`Cancel pre-order #${id}?`) && (await run(() => api.cancelPreorder(id), `Pre-order #${id} cancelled.`))) state.reload();
   };
