@@ -7,7 +7,7 @@ export type Grade = "A" | "B" | "C" | "D";
 
 /** The logged-in user, from GET /api/me. */
 export interface User {
-  user_id: number;
+  user_id: string; // CHAR(36) UUID
   email: string;
   display_name: string;
   role: Role;
@@ -87,7 +87,7 @@ export interface Reply { reply_id: string; author: string; body: string; created
 /** A MongoDB review joined with its MariaDB score. */
 export interface Review {
   review_id: string;
-  user_id: number;
+  user_id: string; // CHAR(36) UUID
   author: string;
   score: number;
   title: string | null;
@@ -168,8 +168,8 @@ export interface AdminMenu { stall: AdminStall; menu: MenuItem[]; dishes: Dish[]
 export interface AdminSlot { slot_id: number; opens_at: string; closes_at: string; capacity: number; booked: number; is_future: boolean }
 /** Ratings with a missing review (`sql_orphans`) and reviews with no rating (`mongo_orphans`). */
 export interface ConsistencyReport {
-  sql_orphans: { rating_id: number; user_id: number; stall_id: number; review_doc_id: string }[];
-  mongo_orphans: { _id: string; user_id: number; stall_id: number; rating_ref: number | null }[];
+  sql_orphans: { rating_id: number; user_id: string; stall_id: number; review_doc_id: string }[];
+  mongo_orphans: { _id: string; user_id: string; stall_id: number; rating_ref: number | null }[];
   checked_sql: number;
   checked_mongo: number;
 }
