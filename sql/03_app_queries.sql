@@ -8,6 +8,10 @@
 -- 1. SESSION (login, register)
 -- ============================================================================
 
+-- name: user_exists
+-- Is the account in the session cookie still there (it may be gone after a data reload)?
+SELECT 1 FROM app_user WHERE user_id = %s;
+
 -- name: user_by_email
 -- Login lookup by email (case-insensitive column); the bcrypt check is done in Python.
 SELECT user_id, email, password_hash, display_name, role

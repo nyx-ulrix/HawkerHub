@@ -14,7 +14,7 @@ from pathlib import Path
 
 import pymysql
 from bson import ObjectId
-from flask import Flask, Response, abort, jsonify, send_from_directory, session
+from flask import Flask, Response, abort, g, jsonify, send_from_directory, session
 from flask.json.provider import DefaultJSONProvider
 from pymongo import errors as mongo_errors
 from werkzeug.exceptions import HTTPException
@@ -116,8 +116,22 @@ def start_local_databases() -> None:
 
 
 def current_user() -> dict | None:
-    """The logged-in user from the session cookie, or None."""
-    return session.get("user")
+    """The logged-in user from the session cookie, or None.
+
+    Checked against app_user once per request: after a data reload the cookie can name an account
+    that no longer exists, and every write would then fail its foreign key. Such a session is dropped.
+    """
+    user = session.get("user")
+    if user and not g.get("user_checked"):
+        g.user_checked = True
+        from app import queries
+        from hawkerhub.db import sql_conn
+        with sql_conn() as conn, conn.cursor() as cur:
+            cur.execute(queries.user_exists, (user["user_id"],))
+            if not cur.fetchone():
+                session.pop("user", None)
+                user = None
+    return user
 
 
 def login_required(view):
