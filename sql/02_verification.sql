@@ -28,7 +28,7 @@ SELECT name, status, reason, next_closure_on FROM v_centre_status_today ORDER BY
 SELECT * FROM mv_stall_scores ORDER BY bayesian_score DESC LIMIT 10;
 SELECT * FROM v_stall_scores ORDER BY bayesian_score DESC LIMIT 10;
 
--- Spatial: stalls within 1500 m of Maxwell Food Centre
+-- Spatial: stalls within 1500 m of a point in Chinatown (near Chinatown Complex and Maxwell)
 CALL sp_stalls_near(1.28036, 103.84479, 1500, 20);
 
 -- Recursive descendants of cuisine 1 (Chinese)

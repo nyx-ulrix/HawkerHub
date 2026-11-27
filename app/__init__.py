@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import os
 import re
+import secrets
 from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
 from functools import wraps
@@ -168,7 +169,9 @@ def create_app() -> Flask:
     app = Flask(__name__, static_folder=None)  # spa() below serves web/dist
     app.json = JSONProvider(app)
     # signed cookie, hidden from JavaScript, not sent on cross-site POSTs
-    app.config.update(SECRET_KEY=os.environ.get("HH_SECRET_KEY", "dev"),
+    # without HH_SECRET_KEY a random key is used, so a default can't be used to forge a session
+    # (logins then last until the server restarts)
+    app.config.update(SECRET_KEY=os.environ.get("HH_SECRET_KEY") or secrets.token_hex(32),
                       SESSION_COOKIE_HTTPONLY=True, SESSION_COOKIE_SAMESITE="Lax")
 
     # imported here because those modules import from this file

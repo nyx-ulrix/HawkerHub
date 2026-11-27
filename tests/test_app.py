@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import sys
 import uuid
+from datetime import datetime, timedelta
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
@@ -239,6 +240,14 @@ def preorder_checks(c, cleanup: list) -> None:
     slot = one("SELECT v.slot_id, v.stall_id FROM v_slot_availability v WHERE v.is_future = 1 AND v.seats_left > 0 "
                "AND EXISTS (SELECT 1 FROM stall_dish sd WHERE sd.stall_id = v.stall_id AND sd.is_available = 1) "
                "ORDER BY v.opens_at LIMIT 1")
+    if not slot:  # seeded slots are dated from load time and run out about 3 days later: make one
+        stall = one("SELECT sd.stall_id FROM stall_dish sd JOIN stall s ON s.stall_id = sd.stall_id "
+                    "WHERE s.is_active = 1 AND sd.is_available = 1 ORDER BY sd.stall_id LIMIT 1")["stall_id"]
+        t0 = (datetime.now() + timedelta(days=300)).replace(hour=3, minute=0, second=0, microsecond=0)
+        with sql_conn(autocommit=True) as conn, conn.cursor() as cur:
+            cur.callproc("sp_add_slot", (stall, t0, t0 + timedelta(minutes=30), 5, 0))
+        slot = one("SELECT slot_id, stall_id FROM collection_slot WHERE stall_id = %s AND opens_at = %s", (stall, t0))
+        cleanup.append(("test slot", lambda: run("DELETE FROM collection_slot WHERE slot_id = %s", (slot["slot_id"],))))
     booked = lambda: one("SELECT booked FROM collection_slot WHERE slot_id = %s", (slot["slot_id"],))["booked"]  # noqa: E731
     before = booked()
     menu = get(c, f"/api/slots/{slot['slot_id']}", keys=("slot", "menu"))["menu"]

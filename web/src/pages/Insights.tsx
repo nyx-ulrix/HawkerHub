@@ -46,6 +46,7 @@ function Hygiene() {
     <>
       <h1>Hygiene vs taste</h1>
       <p className="lede">stalls with a better NEA grade also get better ratings — the gap between A and D is about a full star.</p>
+      <p className="muted">note: the stall grades and ratings are generated, with a grade effect built in, so this page shows the query recovering a known effect rather than a real-world finding.</p>
       <Loaded state={state}>
         {({ rows }) => (
           <table>

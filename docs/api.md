@@ -85,7 +85,7 @@ updated_at, edit_history: [{edited_at, previous_body}], replies: [Reply], can_de
 | Method | Path | Body | Response | Role |
 |---|---|---|---|---|
 | GET | `/api/stalls/:id/slots` | – | `{stall: {stall_id, stall_name, centre_name, photo}, slots: [{slot_id, opens_at, closes_at, capacity, booked, seats_left, is_full}]}` (future only) | – |
-| GET | `/api/slots/:id` | – | `{slot: {slot_id, stall_id, stall_name, centre_name, opens_at, closes_at, capacity, booked, seats_left, is_full}, menu: [{dish_id, name, price}]}` (available dishes) | – |
+| GET | `/api/slots/:id` | – | `{slot: {slot_id, stall_id, stall_name, centre_name, opens_at, closes_at, capacity, booked, seats_left, is_full, is_future}, menu: [{dish_id, name, price}]}` (available dishes) | – |
 | POST | `/api/slots/:id/preorders` | `{items: [{dish_id, quantity}]}` | `{preorder_id}` / 400 "Slot is full" etc. (`sp_book_preorder`) | member |
 | GET | `/api/me/preorders` | – | `{preorders: [{preorder_id, stall_id, stall_name, centre_name, opens_at, closes_at, status, total_amount, placed_at, items: [{name, quantity, unit_price}]}]}` | member |
 | POST | `/api/me/preorders/:id/cancel` | – | `{ok}` (`sp_cancel_preorder`) | member |

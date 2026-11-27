@@ -4,6 +4,8 @@ Stall-level discovery, review and pre-order platform for Singapore's hawker cent
 INF2003 Database Systems. It combines authoritative NEA data (centres, closure schedules,
 GeoJSON, weather) with community data (ratings, reviews, favourites, pre-orders) and answers one
 analytical question: **does community sentiment track objective hygiene performance?**
+The stalls, their hygiene grades and the ratings are generated (seeded, reproducible) with a grade
+effect built in, so the analysis shows the queries recovering a known effect, not a real-world finding.
 
 ## Stack
 
@@ -100,8 +102,7 @@ test and the backup drill inside the containers with `docker compose exec app py
 needed, then starts the site. The steps below are what it does, for running them by hand.
 
 ```bash
-git clone https://github.com/nyx-ulrix/HawkerHub.git
-cd HawkerHub
+cd HawkerHub                      # the unzipped source folder (or a clone of the GitHub repo)
 pip install -r requirements.txt
 ```
 
@@ -157,7 +158,27 @@ GitHub Actions (`.github/workflows/ci.yml`) runs the frontend build, the databas
 reference SQL and mongosh files, all four test scripts and the backup drill on every push, using
 the official MariaDB 11.8 and MongoDB 8.0 images on the same ports.
 
+With Docker (any system), run the same things inside the containers:
+
+```bash
+docker compose exec app python run.py test        # all tests + the backup drill
+docker compose exec app python bench/bench.py     # benchmark -> bench/results/latest.md (inside the container)
+```
+
+If `./start.sh` says "permission denied" (for example after unzipping on macOS), run `sh start.sh`.
+
 ### Running the saved queries by hand
+
+With Docker (any system):
+
+```bash
+docker compose exec mariadb mariadb -uhawkerhub -phawkerhub hawkerhub                       # SQL shell
+docker compose exec -T mariadb mariadb -uhawkerhub -phawkerhub hawkerhub < sql/02_verification.sql
+docker compose exec mongo mongosh hawkerhub                                                  # mongosh
+docker compose exec -T mongo mongosh --quiet hawkerhub < mongo/02_pipelines.js
+```
+
+Without Docker (Windows, local databases):
 
 ```powershell
 .localdb\mariadb\bin\mariadb -h127.0.0.1 -P3307 -uhawkerhub -phawkerhub hawkerhub          # SQL shell
@@ -187,7 +208,8 @@ instead, put a `GOOGLE_MAPS_API_KEY` (Places API (New)) in `.env`, then run
   `MEDIAN() OVER` (`v_hygiene_vs_sentiment`), materialised table `mv_stall_scores`.
 - Concurrency control: `sp_book_preorder` (`SELECT ... FOR UPDATE`, CHECK as backstop), proven by
   `tests/test_concurrency.py`.
-- Spatial (`POINT` + `SPATIAL INDEX` + `ST_Distance_Sphere`), `FULLTEXT`, `JSON`.
+- Spatial (`POINT` + `SPATIAL INDEX` + `ST_Distance_Sphere`; the distance function itself can't use the index,
+  see the benchmark), `FULLTEXT`, `JSON`.
 
 **NoSQL (MongoDB)** — `mongo/`, `hawkerhub/pipelines.py`, `worker/`
 - JSON-schema validators, partial unique index, weighted text index, `2dsphere`, time-series
@@ -210,7 +232,12 @@ rights on its own database only.
 
 ## Data sources
 
-- NEA, *Dates of Hawker Centres Closure* and *Hawker Centres (GEOJSON)*, data.gov.sg.
-- NEA real-time weather APIs (rainfall, air temperature, relative humidity), data.gov.sg.
+- NEA, *Dates of Hawker Centres Closure*, data.gov.sg,
+  https://data.gov.sg/datasets/d_bda4baa634dd1cc7a6c7cad5f19e2d68/view (downloaded Sep 2026).
+- NEA, *Hawker Centres (GEOJSON)*, data.gov.sg,
+  https://data.gov.sg/datasets/d_4a086da0a5553be1d89383cd90d07ecd/view (downloaded Sep 2026).
+- NEA real-time weather APIs (rainfall, air temperature, relative humidity), data.gov.sg,
+  https://api-open.data.gov.sg/v2/real-time/api (readings for 21 Sep 2026).
+- `etl/fetch_data.py` downloads all of them again.
 - All under the Singapore Open Data Licence. Stalls, users, reviews and orders are generated
   (see `docs/design-notes.md` §4).

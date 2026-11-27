@@ -1,6 +1,6 @@
 # Design notes — from the brief to the implementation
 
-The project brief (`HawkerHub_Brief.md`) was written for PostgreSQL 16 + PostGIS and MongoDB 8.
+The project was first planned for PostgreSQL 16 + PostGIS and MongoDB 8.
 The implementation targets **MariaDB 11.8 LTS** and **MongoDB 8.0**, which `scripts/localdb.py` installs
 as local instances (and CI runs from the official images). This page
 records every place the implementation departs from the brief and why, so the report can present
@@ -61,7 +61,7 @@ document first on delete), the two failure predicates, the reconciliation sweepe
 | NEA "Hawker Centres (GEOJSON)" | real | 129 features (123 matched to centres) |
 | NEA real-time rainfall / air temperature / humidity, 21 Sep 2026 | real | 76,740 readings, 89 + 18 + 18 stations |
 | NEA "Licensed Eating Establishments with grades" | consulted only | its 36,687 rows are shops/restaurants, not hawker stalls (18 rows share a hawker-centre postal code), so it was used to set the grade mix (A 55 % / B 43 % / C 1.7 % / D 0.3 %) and demerit-point ranges of the generated stalls |
-| stalls, cuisines, dishes, users, ratings, reviews, favourites, tags, slots, pre-orders | generated, deterministic (`random.Random(42)`) | one stall per NEA food-stall count (≈ 6,600 at `--scale 1`), ≈ 40k ratings each with a review document |
+| stalls, cuisines, dishes, users, ratings, reviews, favourites, tags, slots, pre-orders | generated, deterministic (`random.Random(42)`) | one stall per NEA food-stall count (6,681 at `--scale 1`), 51,408 ratings each with a review document |
 
 Rating scores are drawn from `3.6 + 0.6·quality + grade_effect + N(0, 0.9)` with
 `grade_effect = {A: +0.35, B: 0, C: −0.6, D: −1.2}`, so the analysis question

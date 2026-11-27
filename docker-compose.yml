@@ -49,7 +49,7 @@ services:
       HH_SQL_PORT: "3306"
       HH_SQL_ROOT_PASSWORD: hawkerhub-root
       HH_MONGO_URI: mongodb://mongo:27017/?directConnection=true
-      HH_SECRET_KEY: ${HH_SECRET_KEY:-docker-demo-secret}
+      HH_SECRET_KEY: ${HH_SECRET_KEY:-}
       HH_URL: http://localhost:${HH_PORT:-8000}
     ports:
       - "${HH_PORT:-8000}:5000"

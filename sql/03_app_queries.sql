@@ -253,7 +253,7 @@ SELECT slot_id, opens_at, closes_at, capacity, booked, seats_left, is_full
 -- name: slot
 -- One collection slot with its stall and centre (pre-order page header).
 SELECT v.slot_id, v.stall_id, v.stall_name, h.name AS centre_name, v.opens_at, v.closes_at,
-       v.capacity, v.booked, v.seats_left, v.is_full
+       v.capacity, v.booked, v.seats_left, v.is_full, v.is_future
   FROM v_slot_availability v
   JOIN stall s         ON s.stall_id = v.stall_id
   JOIN hawker_centre h ON h.centre_id = s.centre_id

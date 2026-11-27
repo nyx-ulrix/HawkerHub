@@ -486,7 +486,7 @@ def load_ratings(cur, mdb, rng, stalls, users, scale: float) -> int:
             mu = 3.6 + 0.6 * s["quality"] + GRADE_EFFECT[s["hygiene_grade"]] + rng.gauss(0, 0.9)
             score = max(1, min(5, int(round(mu))))
             created = now - timedelta(days=rng.randint(0, 730), minutes=rng.randint(0, 1440))
-            doc = make_review(rng, s, score, u["user_id"], created, users)
+            doc = make_review(rng, s, score, u["user_id"], created.astimezone(timezone.utc), users)
             docs.append(doc)
             ratings.append((u["user_id"], s["stall_id"], score, str(doc["_id"]), created))
     for batch in chunks(ratings, 2000):

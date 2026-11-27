@@ -191,9 +191,12 @@ def me():
 def login():
     """Check the email and bcrypt password, then store the user in the session."""
     b = body()
+    pw = str(b.get("password") or "").encode()
+    if len(pw) > 72:  # bcrypt reads at most 72 bytes; longer input is refused, not crashed on
+        raise ApiError("Wrong email or password.")
     user = fetch_one(sql.user_by_email, (text(b, "email"),))
-    # same message for unknown email and wrong password
-    if not user or not bcrypt.checkpw(str(b.get("password") or "").encode(), user["password_hash"].encode()):
+    # same message for unknown email and wrong password, so the form doesn't reveal which emails exist
+    if not user or not bcrypt.checkpw(pw, user["password_hash"].encode()):
         raise ApiError("Wrong email or password.")
     execute(sql.user_touch_login, (user["user_id"],))
     return _session_user(user)
@@ -206,6 +209,8 @@ def register():
     email, name, pw = text(b, "email"), text(b, "display_name"), str(b.get("password") or "")
     if not (email and name and len(pw) >= 6):
         raise ApiError("Email, display name and a password of 6+ characters are required.")
+    if len(pw.encode()) > 72:  # bcrypt's limit
+        raise ApiError("The password is too long (at most 72 characters).")
     pw_hash = bcrypt.hashpw(pw.encode(), bcrypt.gensalt()).decode()  # "$2b$..." satisfies ck_user_hash_not_plain
     try:
         execute(sql.user_insert, (email, pw_hash, name, text(b, "home_postal_code") or None))
@@ -283,6 +288,8 @@ def nearby():
     lat, lon = a.get("lat", type=float), a.get("lon", type=float)
     address = a.get("address", "").strip()
     if lat is not None and lon is not None:
+        if not (-90 <= lat <= 90 and -180 <= lon <= 180):
+            raise ApiError("lat must be between -90 and 90, and lon between -180 and 180.")
         label = "your location"
     elif address:
         located = geocode(address)
@@ -497,7 +504,8 @@ def slot(slot_id: int):
 @login_required
 def book(slot_id: int):
     """Book a pre-order; sp_book_preorder does the work in one transaction."""
-    slot_or_404(slot_id)
+    if not slot_or_404(slot_id)["is_future"]:
+        raise ApiError("This collection slot has already started, so it can't be booked.")
     items = body().get("items")
     if not isinstance(items, list) or not all(isinstance(i, dict) for i in items):
         raise ApiError("items must be a list of {dish_id, quantity}.")

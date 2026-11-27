@@ -1,5 +1,5 @@
 // HawkerHub MongoDB aggregation pipelines: the NoSQL twins of the SQL views and procedures.
-// Mirrors hawkerhub/pipelines.py (the source of truth); regenerate this file when that changes.
+// Mirrors hawkerhub/pipelines.py (the source of truth); update both together.
 // Run: .localdb\mongosh\bin\mongosh "mongodb://127.0.0.1:27018/hawkerhub?directConnection=true" mongo/02_pipelines.js
 
 // Bayesian score per stall, top 20 (twin of v_stall_scores): (n*mean + 5*C) / (n + 5).
@@ -244,7 +244,7 @@ printjson(db.stall_profiles.aggregate([
   }
 ]).toArray())
 
-// Stalls within 1500 m of Maxwell Food Centre — twin of CALL sp_stalls_near(1.28036, 103.84479, 1500, 20).
+// Stalls within 1500 m of a point in Chinatown (near Chinatown Complex and Maxwell) — twin of CALL sp_stalls_near(1.28036, 103.84479, 1500, 20).
 // $geoNear must be the first stage and uses the 2dsphere index on stall_profiles.location.
 printjson(db.stall_profiles.aggregate([
   {

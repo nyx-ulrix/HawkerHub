@@ -8,7 +8,7 @@ from __future__ import annotations
 from pymongo import ASCENDING, DESCENDING, GEOSPHERE, TEXT
 from pymongo.database import Database
 
-# The text half of a rating; rating_ref = rating.rating_id, source = "user" (site) or "import" (seed).
+# The text half of a rating; rating_ref = rating.rating_id; source is "user" (the seed data uses it too) or "import" (reserved for bulk imports).
 REVIEW_SCHEMA = {
     "bsonType": "object",
     "required": ["stall_id", "user_id", "score", "body", "source", "created_at"],

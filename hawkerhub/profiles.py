@@ -109,6 +109,8 @@ def build_documents(stall_ids: list[int] | None, version: int, db: Database | No
 def rebuild(stall_ids: list[int] | None = None, version: int | None = None, db: Database | None = None,
             preserve: tuple[str, ...] = ("opening_hours", "description", "photos")) -> int:
     """Upsert profiles, keeping `preserve` fields and never going back in version; returns docs written."""
+    if stall_ids is not None and not stall_ids:  # [] = nothing to do (None = every stall)
+        return 0
     db = mongo_db() if db is None else db
     version = version or int(time.time() * 1000)
     docs = build_documents(stall_ids, version, db)

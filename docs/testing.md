@@ -41,6 +41,7 @@ PASS sp_book_preorder: second booking on a capacity-1 slot rejected (SIGNAL 'Slo
 PASS sp_cancel_preorder: seat released (booked 1 -> 0) and re-bookable
 PASS sp_add_closure: overlapping closure rejected (SIGNAL 'overlaps')
 PASS sp_record_grade: stall + history written together; duplicate (stall_id, awarded_on) rolled both back
+PASS sp_record_grade: back-dated grade rejected (SIGNAL), cached grade stays the newest
 PASS reviews validator: score 6 rejected (code 121 DocumentValidationFailure)
 PASS reviews validator: missing body rejected (code 121)
 PASS uq_user_stall_user_source: second source='user' review for same (user, stall) rejected (E11000)
