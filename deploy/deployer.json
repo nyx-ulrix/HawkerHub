@@ -1,0 +1,22 @@
+{
+  "name": "hawkerhub",
+  "type": "python",
+  "build": "pip install -r requirements.txt && cd web && npm ci && npm run build",
+  "start": "python run.py",
+  "port_env": "PORT",
+  "health": "/api/meta",
+  "byo_keys": false,
+  "env_needed": {
+    "HH_MONGO_URI": "runtime, SECRET: MongoDB 8 connection string to a replica set (change streams need one), e.g. an Atlas mongodb+srv://... URI or mongodb://host:27017/?directConnection=true&replicaSet=rs0",
+    "HH_MONGO_DATABASE": "optional, default hawkerhub",
+    "HH_SQL_HOST": "runtime: MariaDB 11 server host (the app also needs a relational database)",
+    "HH_SQL_PORT": "runtime, default 3307 (set 3306 for a standard server)",
+    "HH_SQL_USER": "runtime: a user with all rights on HH_SQL_DATABASE only",
+    "HH_SQL_PASSWORD": "runtime, SECRET",
+    "HH_SQL_DATABASE": "optional, default hawkerhub",
+    "HH_SECRET_KEY": "runtime, SECRET: long random string that signs session cookies (random per start if unset, which logs everyone out on restart)",
+    "HH_HOST": "optional, default 127.0.0.1; set 0.0.0.0 if the proxy is not on the same machine",
+    "HH_URL": "optional: public URL printed in the start log"
+  },
+  "notes": "Flask API + built React app on one port; run.py also starts the change-stream worker beside Flask. On first start against empty databases, run.py loads the demo data itself (about 90 s: 123 real NEA centres, ~6,700 generated stalls, 51k ratings/reviews, a day of NEA weather); later starts skip it. Seed logins (password hawker123): demo@hawkerhub.sg, moderator@hawkerhub.sg, admin@hawkerhub.sg. Pre-order slots are generated relative to load time and only the next 3 days are bookable, so reload the demo data (python run.py load) when pre-ordering shows no slots. The schema uses stored procedures but no triggers/functions, so a non-SUPER MariaDB user works with binlog on. Needs Node 20+ at build time. GOOGLE_MAPS_API_KEY is not needed (stalls use NEA photos). Alternatively the repo's docker-compose.yml runs MariaDB + MongoDB + app together on HH_PORT (default 8000)."
+}

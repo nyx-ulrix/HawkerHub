@@ -1,11 +1,83 @@
 # HawkerHub
 
-Stall-level discovery, review and pre-order platform for Singapore's hawker centres, built for
-INF2003 Database Systems. It combines authoritative NEA data (centres, closure schedules,
-GeoJSON, weather) with community data (ratings, reviews, favourites, pre-orders) and answers one
-analytical question: **does community sentiment track objective hygiene performance?**
-The stalls, their hygiene grades and the ratings are generated (seeded, reproducible) with a grade
-effect built in, so the analysis shows the queries recovering a known effect, not a real-world finding.
+Stall-level discovery, reviews and pre-orders for Singapore's hawker centres. Real NEA data
+(centres, closure schedules, GeoJSON, weather) meets community data (ratings, threaded reviews,
+favourites, pre-orders) across **two databases kept in step**: MariaDB for the rules that must
+never break, MongoDB for the documents that are read whole. Built for INF2003 Database Systems.
+
+![HawkerHub demo](docs/media/hawkerhub-demo.gif)
+
+> **Skills demonstrated:** Python (Flask), TypeScript (React 19, Vite), SQL (MariaDB 11: stored
+> procedures, window functions, recursive CTEs, spatial and full-text indexes, row-locking
+> transactions), MongoDB 8 (JSON-schema validators, aggregation pipelines, `$geoNear`, time-series
+> collections, change streams), polyglot persistence with a cross-store consistency protocol,
+> concurrency testing, ETL from open government data, benchmarking, backup/restore drills,
+> Docker Compose and GitHub Actions CI.
+
+It answers one analytical question: **does community sentiment track objective hygiene
+performance?** The stalls, their hygiene grades and the ratings are generated (seeded,
+reproducible) with a grade effect built in, so the analysis shows the queries recovering a known
+effect, not a real-world finding.
+
+## Contents
+
+- [Features](#features) · [Architecture](#architecture) · [Stack](#stack) · [Screens](#screens)
+- [Setup (user manual)](#setup-user-manual) · [Deploying](#deploying)
+- [Docs](#docs): [API reference](docs/api.md), [guides and tutorials](docs/guides.md),
+  [troubleshooting / FAQ](docs/troubleshooting.md), [design notes](docs/design-notes.md),
+  [consistency protocol](docs/consistency.md), [testing](docs/testing.md),
+  [backup drill](docs/backup-restore-drill.md)
+
+## Features
+
+- **Find a stall**: filter ~6,700 stalls across 123 real hawker centres by name, dish, cuisine,
+  NEA hygiene grade and "centre open today"; sortable, paged results.
+- **Near me**: type an address, MRT station or postal code (or use the browser location) and get
+  stalls within a radius, ranked by distance (`POINT` + `ST_Distance_Sphere`, `$geoNear` twin).
+- **Centre pages** with live open/closed status from NEA's quarterly cleaning and works closures.
+- **Stall pages**: menu with prices, opening hours with "open now", hygiene history, Bayesian
+  rating, most-talked-about dishes and reviews with replies nested to any depth.
+- **Full-text search** over stall names, dishes and review text (MariaDB `FULLTEXT` + a weighted MongoDB text index).
+- **Reviews and ratings**: one rating per member per stall, written to MariaDB and MongoDB in a
+  fixed order; a change-stream worker rebuilds the stall's pre-aggregated profile.
+- **Pre-orders**: book a collection slot with dishes from the menu; `sp_book_preorder` locks the
+  slot row so a seat is never oversold (proven by an 8-thread race test); cancel to release it.
+- **Insights**: hygiene vs taste, top stalls (Bayesian), best stall per centre (window functions),
+  hourly rainfall rolled up from 76,740 NEA weather readings.
+- **Staff pages** (admin; stall owners manage their own slots): stalls, hygiene grades, menus,
+  collection slots, dishes, centre closures and a cross-store consistency report that can repair
+  orphans; moderators can delete any review.
+
+## Architecture
+
+```mermaid
+flowchart LR
+    subgraph Browser
+        UI["React 19 + TypeScript SPA<br/>(web/, built to web/dist)"]
+    end
+    subgraph App["Python app (run.py)"]
+        API["Flask JSON API /api<br/>app/routes.py, admin.py, reviews.py"]
+        W["Change-stream worker<br/>worker/profile_rebuilder.py<br/>+ hourly sweeper"]
+    end
+    subgraph Data
+        SQL[("MariaDB 11.8<br/>16 tables, 10 procedures, 7 views<br/>mv_stall_scores")]
+        MDB[("MongoDB 8.0 replica set<br/>reviews, stall_profiles,<br/>weather (time series), centre_geo")]
+    end
+    ETL["etl/load.py<br/>NEA open data + generated community data"]
+    UI -- "fetch /api (session cookie)" --> API
+    API -- "PyMySQL, parameterised" --> SQL
+    API -- "PyMongo" --> MDB
+    MDB -- "change stream on reviews" --> W
+    W -- "rebuild stall_profiles" --> MDB
+    W -- "reconcile orphans" --> SQL
+    ETL --> SQL
+    ETL --> MDB
+```
+
+A review write goes MariaDB first (the rating row, inside a transaction), then MongoDB (the review
+document), then links the two; the worker watches the `reviews` change stream and rebuilds the
+stall's profile with a monotonic `source_version` guard, and the hourly sweeper repairs anything a
+crash left half-written. [docs/consistency.md](docs/consistency.md) has the full protocol.
 
 ## Stack
 
@@ -24,6 +96,24 @@ CHECK constraints, row-locking transactions); MongoDB holds the data whose shape
 read as one piece (a review with its whole reply thread, a pre-aggregated stall profile, time-series
 readings). `docs/design-notes.md` explains every design decision and where it departs from the
 original brief.
+
+## Screens
+
+| | |
+|---|---|
+| ![Home](docs/media/01-home.png) Home: search and near-me | ![Search](docs/media/02-search.png) Full-text search over stalls and reviews |
+| ![Centre](docs/media/03-centre.png) Centre with closures and stalls | ![Stall](docs/media/04-stall.png) Stall: grade, rating, menu, hours, hygiene history |
+| ![Insights](docs/media/05-insights.png) Insights index | ![Hygiene vs taste](docs/media/06-insights-hygiene.png) Hygiene grade vs rating |
+| ![Weather](docs/media/07-insights-weather.png) Hourly rainfall roll-up | ![Slots](docs/media/09-slots.png) Collection slots with seats left |
+| ![Pre-order](docs/media/10-preorder.png) Pre-order form | ![My pre-orders](docs/media/11-my-preorders.png) My pre-orders |
+| ![Admin](docs/media/12-admin.png) Staff index | ![Admin stalls](docs/media/13-admin-stalls.png) Stall management |
+| ![Consistency](docs/media/14-admin-consistency.png) Cross-store consistency report | |
+
+Full walkthrough video (55 s): [docs/media/hawkerhub-demo.mp4](docs/media/hawkerhub-demo.mp4).
+
+NEA has moved its hawker-centre photos, so the photo URLs in its own dataset (and in `data/raw/`)
+now return 404; the site hides a photo that fails to load. Google Maps photos still work with a key
+(see "Pictures" below).
 
 ## Repository layout
 
@@ -47,7 +137,8 @@ tests/                      constraints, concurrency race, change stream, full A
 bench/bench.py              SQL-vs-NoSQL benchmark harness -> bench/results/latest.md
 scripts/localdb.py          downloads, starts and stops the local MariaDB and MongoDB instances
 scripts/backup.py           backs up both databases and proves the backup restores
-docs/                       API contract, design notes, consistency protocol, testing, backup drill
+docs/                       API, guides, troubleshooting, design notes, consistency, testing, backup drill; media/ screenshots + video
+deploy/deployer.json        hosting manifest (build, start, port, health, env vars)
 data/raw/                   NEA source files (Singapore Open Data Licence)
 .github/workflows/ci.yml    builds everything and runs every test on each push
 ```
@@ -192,6 +283,29 @@ Get-Content sql\02_verification.sql | .localdb\mariadb\bin\mariadb -h127.0.0.1 -
 Stalls and centres are pictured with the NEA photo of their hawker centre. For Google Maps photos
 instead, put a `GOOGLE_MAPS_API_KEY` (Places API (New)) in `.env`, then run
 `python -m hawkerhub.images fetch` and `python -m hawkerhub.images apply`.
+
+## Deploying
+
+`deploy/deployer.json` describes the app for a host: type `python`, build
+`pip install -r requirements.txt && cd web && npm ci && npm run build`, start `python run.py`, port
+from `PORT` (default 5000), health check `GET /api/meta`. It needs a **MariaDB 11** server
+(`HH_SQL_HOST`, `HH_SQL_PORT`, `HH_SQL_USER`, `HH_SQL_PASSWORD`) and a **MongoDB replica set**
+(`HH_MONGO_URI`, e.g. an Atlas `mongodb+srv://` URI; change streams need a replica set), plus a
+long random `HH_SECRET_KEY`. On first start against empty databases `run.py` loads the demo data
+by itself (about 90 s), then starts the worker and the site. No AI or paid API keys are involved.
+
+## Docs
+
+| Document | What is in it |
+|---|---|
+| [docs/api.md](docs/api.md) | Every JSON endpoint: method, path, body, response, errors |
+| [docs/guides.md](docs/guides.md) | Tutorials and how-to guides: first run, booking flow, adding a query, reloading data, staff tasks |
+| [docs/troubleshooting.md](docs/troubleshooting.md) | Troubleshooting and FAQ |
+| [docs/design-notes.md](docs/design-notes.md) | Every design decision and where it departs from the brief |
+| [docs/consistency.md](docs/consistency.md) | Cross-store write order, failure cases, sweeper |
+| [docs/testing.md](docs/testing.md) | What each test proves and how to run it |
+| [docs/backup-restore-drill.md](docs/backup-restore-drill.md) | Backup, verified restore, point-in-time recovery |
+| `sql/03_app_queries.sql`, `mongo/02_pipelines.js` | Every query the app runs, runnable by hand |
 
 ## What to look at (rubric map)
 
