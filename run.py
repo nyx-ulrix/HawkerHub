@@ -87,7 +87,7 @@ def serve(dev: bool) -> None:
         print(f"HawkerHub: {os.environ.get('HH_URL', 'http://127.0.0.1:5000')}  (Ctrl+C to stop)")
     host = os.environ.get("HH_HOST", "127.0.0.1")  # 0.0.0.0 inside Docker, so the host can reach it
     try:
-        subprocess.run([PY, "-m", "flask", "--app", "app", "run", "--host", host, "--port", "5000"]
+        subprocess.run([PY, "-m", "flask", "--app", "app", "run", "--host", host, "--port", os.environ.get("PORT", "5000")]
                        + (["--debug"] if dev else []), cwd=ROOT)
     except KeyboardInterrupt:
         pass

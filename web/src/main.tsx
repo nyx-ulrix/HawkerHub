@@ -136,6 +136,12 @@ function Shell() {
 
 // StrictMode runs effects twice in development to surface missing cleanups; useLoad's `live` flag
 // handles that. BrowserRouter uses real paths (no #), which is why Flask falls back to index.html.
+// NEA has moved its hawker-centre photos (the URLs in its own dataset now return 404). Mark an image
+// that fails to load so styles.css hides it, instead of showing a broken-image box.
+document.addEventListener("error", (e) => {
+  if (e.target instanceof HTMLImageElement) e.target.dataset.broken = "";
+}, true);
+
 createRoot(document.getElementById("root")!).render(
   <StrictMode>
     <BrowserRouter>

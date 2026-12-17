@@ -132,10 +132,12 @@ def main() -> None:
         # Part 2: unsafe read-check-write
         unsafe_slot = call(cur, "sp_add_slot", (stall_id, t0 + timedelta(hours=1), t0 + timedelta(hours=1, minutes=30), 1))
         slots.append(unsafe_slot)
+        connected = threading.Barrier(N_CLIENTS)  # read only once every client is connected (connecting can outlast the sleep)
 
         def unsafe(i):
             """Book with a plain read then write (no lock), to show the race."""
             with sql_conn(autocommit=True) as c, c.cursor() as k:
+                connected.wait()
                 k.execute("SELECT booked, capacity FROM collection_slot WHERE slot_id = %s", (unsafe_slot,))  # no FOR UPDATE
                 seen = k.fetchone()
                 if seen["booked"] >= seen["capacity"]:
