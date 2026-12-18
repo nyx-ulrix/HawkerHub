@@ -11,6 +11,7 @@ python tests/test_constraints.py
 python tests/test_concurrency.py
 python tests/test_change_stream.py
 python tests/test_app.py            # the JSON API end to end, through Flask's test client
+python tests/test_demo.py           # a demo session can read, but every write gets 403 DEMO_READ_ONLY
 python scripts/backup.py backup && python scripts/backup.py verify
 python bench/bench.py
 ```
@@ -121,3 +122,11 @@ Figures from the latest run (MariaDB 11.8.9, MongoDB 8.0.32, 6,681 stalls, 51,40
 
 See `bench/results/latest.md` for the EXPLAIN output and the MongoDB `executionStats` for the geo and text queries, with the interpretation of each
 section.
+
+## `tests/test_demo.py`
+
+The seed accounts (`demo@`, `moderator@`, `admin@hawkerhub.sg`) are the public demo accounts. The test
+signs in with "Try the demo" (`POST /api/auth/demo`) and with the public password, checks that reads
+work, and that writes (a favourite, an admin dish, a leaderboard refresh, a review) all answer
+403 with `code: "DEMO_READ_ONLY"`. `test_app.py` therefore makes its own throwaway member and admin
+for its write checks and deletes them at the end.

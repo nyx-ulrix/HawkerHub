@@ -73,6 +73,9 @@ jobs:
       - name: API and web app
         run: python tests/test_app.py
 
+      - name: Demo accounts are read-only
+        run: python tests/test_demo.py
+
       - name: Backup and restore drill
         run: |
           python scripts/backup.py backup

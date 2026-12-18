@@ -46,6 +46,16 @@ export function Login() {
         <button disabled={busy}>log in</button>
       </form>
       <p>No account? <Link to="/register">Register</Link>.</p>
+      <h2>Try the demo</h2>
+      <p>Sign in without an account. Demo changes stay in this tab and aren't saved.</p>
+      <div className="row">
+        {(["member", "moderator", "admin"] as const).map((role) => (
+          <button key={role} type="button" disabled={busy}
+                  onClick={() => signIn(() => api.demoLogin(role), () => `Signed in to the ${role} demo.`)}>
+            try the demo as {role}
+          </button>
+        ))}
+      </div>
     </>
   );
 }

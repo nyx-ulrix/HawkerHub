@@ -7,6 +7,7 @@ import { StrictMode, useCallback, useEffect, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { BrowserRouter, Link, NavLink, Route, Routes, useLocation, useNavigate } from "react-router-dom";
 import * as api from "./api";
+import * as demo from "./demo";
 import type { User } from "./types";
 import { App, Flashes, NotFound, isStaff, useApp, useFlashes } from "./ui";
 import Home from "./pages/Home";
@@ -61,7 +62,10 @@ function Nav() {
 // user has three states: undefined (still asking /api/me), null (logged out) and a User. Pages use the
 // undefined state to avoid flashing a "log in" prompt before the answer arrives.
 function Shell() {
-  const [user, setUser] = useState<User | null | undefined>(undefined);
+  const [user, setUserState] = useState<User | null | undefined>(undefined);
+  // demo.ts learns about the user first, so a demo visitor's very next request already uses the overlay;
+  // any other user (or signing out) drops the demo changes.
+  const setUser = useCallback((u: User | null | undefined) => { demo.setUser(u); setUserState(u); }, []);
   const flashes = useFlashes();
   const { flash } = flashes;
   const { pathname } = useLocation();
@@ -69,7 +73,7 @@ function Shell() {
   // A failed /api/me counts as logged out.
   useEffect(() => {
     api.getMe().then((r) => setUser(r.user), () => setUser(null));
-  }, []);
+  }, [setUser]);
   // Scroll to top on a new path (not on ?sort= or ?page= changes).
   useEffect(() => { window.scrollTo(0, 0); }, [pathname]);
 
@@ -90,7 +94,7 @@ function Shell() {
         return undefined;
       }
     },
-    [flash],
+    [flash, setUser],
   );
 
   // Route table: one entry per page. Paths with :id are read by the page through useParams().
@@ -100,6 +104,9 @@ function Shell() {
     <App.Provider value={{ user, setUser, flash, run }}>
       <Nav />
       <main>
+        {user?.demo && (
+          <p className="flash" role="status">Demo account: your changes are only kept in this tab and are cleared when you leave.</p>
+        )}
         <Routes>
           <Route path="/" element={<Home />} />
           <Route path="/centres/:id" element={<Centre />} />

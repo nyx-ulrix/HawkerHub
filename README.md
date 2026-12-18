@@ -44,6 +44,8 @@ effect, not a real-world finding.
   slot row so a seat is never oversold (proven by an 8-thread race test); cancel to release it.
 - **Insights**: hygiene vs taste, top stalls (Bayesian), best stall per centre (window functions),
   hourly rainfall rolled up from 76,740 NEA weather readings.
+- **Try the demo**: one click signs in as a read-only member, moderator or admin. Changes are kept
+  in the browser tab (layered over the server's answers) and the shared data is never touched.
 - **Staff pages** (admin; stall owners manage their own slots): stalls, hygiene grades, menus,
   collection slots, dishes, centre closures and a cross-store consistency report that can repair
   orphans; moderators can delete any review.
@@ -107,9 +109,9 @@ original brief.
 | ![Weather](docs/media/07-insights-weather.png) Hourly rainfall roll-up | ![Slots](docs/media/09-slots.png) Collection slots with seats left |
 | ![Pre-order](docs/media/10-preorder.png) Pre-order form | ![My pre-orders](docs/media/11-my-preorders.png) My pre-orders |
 | ![Admin](docs/media/12-admin.png) Staff index | ![Admin stalls](docs/media/13-admin-stalls.png) Stall management |
-| ![Consistency](docs/media/14-admin-consistency.png) Cross-store consistency report | |
+| ![Consistency](docs/media/14-admin-consistency.png) Cross-store consistency report | ![Log in](docs/media/08-login.png) Log in, with the *try the demo* buttons |
 
-Full walkthrough video (55 s): [docs/media/hawkerhub-demo.mp4](docs/media/hawkerhub-demo.mp4).
+Full walkthrough video, signed in with *try the demo*: [docs/media/hawkerhub-demo.mp4](docs/media/hawkerhub-demo.mp4).
 
 NEA has moved its hawker-centre photos, so the photo URLs in its own dataset (and in `data/raw/`)
 now return 404; the site hides a photo that fails to load. Google Maps photos still work with a key
@@ -162,7 +164,13 @@ site, waits until the site answers, opens **http://localhost:8000** in the brows
 containers when you press a key. The first start takes a few minutes (image downloads, the React
 build and loading the data, which happens once); later starts take seconds.
 
-Seed accounts (password for all of them: `hawker123`): `demo@hawkerhub.sg` (member),
+**Try the demo:** the log-in page has *try the demo as member / moderator / admin* buttons that sign in
+without typing anything. The demo accounts are read-only on the server (every write answers 403
+`DEMO_READ_ONLY`), and the app keeps a demo visitor's changes (reviews, favourites, pre-orders, admin
+edits) in that browser tab only, so the shared data never changes. A reload, closing the tab or
+logging out clears them. To write for real, register an account.
+
+Seed accounts (password for all of them: `hawker123`, also read-only): `demo@hawkerhub.sg` (member),
 `moderator@hawkerhub.sg`, `admin@hawkerhub.sg` (staff pages). They work the same with or without Docker.
 
 The same thing by hand, from the project folder:
@@ -235,18 +243,19 @@ starts them again.
 ### Test, benchmark, back up
 
 ```bash
-python run.py test                  # all four test scripts + the backup/restore drill
+python run.py test                  # all five test scripts + the backup/restore drill
 python tests/test_constraints.py    # every integrity rule must reject its bad row
 python tests/test_concurrency.py    # 8 threads race sp_book_preorder on a 1-seat slot
 python tests/test_change_stream.py  # review insert -> profile rebuilt; sweeper repairs orphans
 python tests/test_app.py            # the whole JSON API: pages, reviews, pre-orders, admin
+python tests/test_demo.py           # demo accounts: reads work, writes refused with DEMO_READ_ONLY
 python run.py backup                # dump both databases to backups/<timestamp>/
 python run.py verify                # restore into scratch databases and compare with the live ones
 python bench/bench.py               # writes bench/results/latest.md
 ```
 
 GitHub Actions (`.github/workflows/ci.yml`) runs the frontend build, the database build, the
-reference SQL and mongosh files, all four test scripts and the backup drill on every push, using
+reference SQL and mongosh files, all five test scripts and the backup drill on every push, using
 the official MariaDB 11.8 and MongoDB 8.0 images on the same ports.
 
 With Docker (any system), run the same things inside the containers:

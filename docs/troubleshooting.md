@@ -40,7 +40,15 @@ them. See "Google Maps photos" in [guides.md](guides.md) to use Places photos in
 
 **I was logged out after reloading the data.**
 Expected: the reload recreates the accounts, so a session cookie for an old account is dropped.
-Log in again with a seed account (password `hawker123`).
+Log in again, or use *try the demo*.
+
+**My demo changes disappeared.**
+Expected: demo accounts are read-only on the server, and their changes live only in that browser tab.
+A reload, a new tab or logging out clears them. Register an account to keep changes.
+
+**A write answers 403 `DEMO_READ_ONLY`.**
+The session belongs to a demo account (or the seed password was used). Log out and register, or use
+an account of your own.
 
 **Everyone is logged out after a restart.**
 Set `HH_SECRET_KEY` to a fixed long random string; without it a new key is made on each start.

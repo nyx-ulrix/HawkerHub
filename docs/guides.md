@@ -20,7 +20,8 @@ reference; [api.md](api.md) lists every endpoint.
 
 ## Tutorial 2: review, then watch the profile rebuild
 
-1. Log in as `demo@hawkerhub.sg` / `hawker123`.
+1. Register an account (writes from the demo accounts are only kept in your tab; that works too, but
+   the change stream below only fires for a real write).
 2. Open a stall, give it a score, a body and a dish tag, and submit.
 3. `app/reviews.py` writes the rating row in MariaDB, inserts the review document in MongoDB, then
    links the two (`rating.review_doc_id`). The order and the failure cases are in
@@ -33,7 +34,7 @@ reference; [api.md](api.md) lists every endpoint.
 
 ## Tutorial 3: book a pre-order
 
-1. Logged in as the demo member, open a stall and click **pre-order for collection**.
+1. Logged in (any account, or *try the demo as member*), open a stall and click **pre-order for collection**.
 2. Pick a slot (only the next 3 days are bookable), set quantities and press **book it**.
 3. `sp_book_preorder` locks the slot row with `SELECT ... FOR UPDATE`, checks seats, inserts the
    pre-order and its items, and bumps `booked`, all in one transaction. A full slot returns
@@ -46,7 +47,9 @@ seat with and without the procedure (see [testing.md](testing.md)).
 
 ## How-to: staff tasks
 
-Log in as `admin@hawkerhub.sg` / `hawker123` and open **Admin** in the top bar.
+Press *try the demo as admin* on the log-in page and open **Admin** in the top bar. Demo changes stay
+in your tab; for real writes, give an account the admin role in `app_user`
+(`UPDATE app_user SET role = 'admin' WHERE email = ...`).
 
 - **Add or edit a stall:** *Stalls* → *new stall* or a stall's name. Changes reach the stall's
   MongoDB profile through the worker.

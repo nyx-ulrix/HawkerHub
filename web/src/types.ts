@@ -15,6 +15,8 @@ export interface User {
   email: string;
   display_name: string;
   role: Role;
+  /** A public demo account: the server refuses its writes, and the app keeps them in this tab (demo.ts). */
+  demo?: boolean;
 }
 
 /** `thumb` is a smaller copy; `source` links to the original. */

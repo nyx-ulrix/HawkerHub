@@ -24,14 +24,18 @@ from hawkerhub.db import mongo_db, sql_conn  # noqa: E402
 # with Flask's test client, so no server or browser is needed, and then
 # reads both databases directly to confirm each request did what it says.
 # PW is the shared password of the seed accounts made by etl/load.py.
-DEMO_ID = "11111111-1111-4111-8111-111111111111"   # the fixed demo member created by etl/load.py
+# The seed accounts are the public demo accounts and are read-only (tests/test_demo.py), so the writes
+# here use two throwaway accounts made by make_accounts() and deleted at the end.
+TAG = uuid.uuid4().hex[:8]
+DEMO_ID = str(uuid.uuid4())                       # throwaway member
+MEMBER = f"apimember-{TAG}@example.com"
+ADMIN = f"apiadmin-{TAG}@example.com"
 PW = "hawker123"
 # any of these keys in a public answer fails the test
 # Exact stall and centre coordinates stay on the server (near-me runs in
 # MariaDB's sp_stalls_near and only distances come back), so every public
 # response is scanned at every depth for a key that could carry a position.
 COORD_KEYS = {"latitude", "longitude", "lat", "lon", "geom", "geometry", "coordinates", "location"}
-TAG = uuid.uuid4().hex[:8]
 
 
 def one(query: str, params=()) -> dict | None:
@@ -74,6 +78,17 @@ def call(c, method: str, url: str, json=None, status: int = 200) -> dict:
     r = c.open(url, method=method, json=json)
     assert r.status_code == status, (method, url, r.status_code, r.get_data(as_text=True)[:300])
     return r.get_json()
+
+
+def make_accounts(cleanup: list) -> None:
+    """A throwaway member (DEMO_ID) and admin with password PW; deleted last by cleanup."""
+    import bcrypt
+    pw_hash = bcrypt.hashpw(PW.encode(), bcrypt.gensalt(4)).decode()
+    cleanup.append(("test accounts", lambda: run("DELETE FROM app_user WHERE email IN (%s, %s)", (MEMBER, ADMIN))))
+    run("INSERT INTO app_user (user_id, email, password_hash, display_name, role) VALUES (%s, %s, %s, %s, 'member')",
+        (DEMO_ID, MEMBER, pw_hash, f"apimember{TAG}"))
+    run("INSERT INTO app_user (email, password_hash, display_name, role) VALUES (%s, %s, %s, 'admin')",
+        (ADMIN, pw_hash, f"apiadmin{TAG}"))
 
 
 def login(c, email: str) -> dict:
@@ -158,10 +173,10 @@ def public_checks(c, sid: int, cid: int, slot_id: int) -> None:
 def auth_checks(c, cleanup: list) -> None:
     """Login, logout, /api/me and registration (bcrypt hash stored)."""
     assert get(c, "/api/me")["user"] is None
-    j = call(c, "POST", "/api/auth/login", {"email": "demo@hawkerhub.sg", "password": "wrong"}, 400)
+    j = call(c, "POST", "/api/auth/login", {"email": MEMBER, "password": "wrong"}, 400)
     assert j["error"] == "Wrong email or password.", j
-    user = login(c, "demo@hawkerhub.sg")
-    assert user == {"user_id": DEMO_ID, "email": "demo@hawkerhub.sg", "display_name": user["display_name"], "role": "member"}
+    user = login(c, MEMBER)
+    assert user == {"user_id": DEMO_ID, "email": MEMBER, "display_name": user["display_name"], "role": "member", "demo": False}
     assert get(c, "/api/me")["user"]["user_id"] == DEMO_ID
     assert call(c, "POST", "/api/auth/logout") == {"ok": True}
     assert get(c, "/api/me")["user"] is None
@@ -188,7 +203,7 @@ def review_checks(c, sid: int, cleanup: list) -> None:
     """Review create, edit, reply, nested reply, delete, checked in both databases."""
     from bson import ObjectId
 
-    login(c, "demo@hawkerhub.sg")
+    login(c, MEMBER)
     dish = one("SELECT d.name FROM stall_dish sd JOIN dish d ON d.dish_id = sd.dish_id WHERE sd.stall_id = %s LIMIT 1", (sid,))
     call(c, "POST", f"/api/stalls/{sid}/review", {"score": 4}, 400)
 
@@ -320,7 +335,7 @@ def preorder_checks(c, cleanup: list) -> None:
 
 def admin_checks(c, cid: int, cleanup: list) -> None:
     """Admin access control, then each admin write path and the rule behind its 400."""
-    login(c, "demo@hawkerhub.sg")
+    login(c, MEMBER)
     # Access control first: a member gets 403 and a logged-out client 401 on
     # admin endpoints. Each admin write after that is paired with the database
     # rule that rejects its bad input, so the 400s are known to come from the
@@ -329,7 +344,7 @@ def admin_checks(c, cid: int, cleanup: list) -> None:
         call(c, method, url, status=403)
     call(c, "POST", "/api/auth/logout")
     call(c, "GET", "/api/admin/stalls", status=401)
-    login(c, "admin@hawkerhub.sg")
+    login(c, ADMIN)
     print("PASS admin endpoints: 401 logged out, 403 for a member")
 
     dish_id = call(c, "POST", "/api/admin/dishes", {"name": f"API Test Dish {TAG}", "romanised_name": ""})["dish_id"]
@@ -422,12 +437,13 @@ def main() -> None:
     # A stall the demo user has not reviewed, so the review checks start clean.
     # Cleanup runs in reverse order (last write undone first), the same way a
     # stack unwinds, so children are removed before the rows they point to.
+    cleanup: list = []
     st = one("SELECT s.stall_id, s.centre_id FROM stall s WHERE s.is_active = 1 AND NOT EXISTS "
              "(SELECT 1 FROM rating r WHERE r.stall_id = s.stall_id AND r.user_id = %s) ORDER BY s.stall_id LIMIT 1", (DEMO_ID,))
     slot = one("SELECT slot_id FROM collection_slot ORDER BY slot_id LIMIT 1")
     sid, cid = st["stall_id"], st["centre_id"]
-    cleanup: list = []
     try:
+        make_accounts(cleanup)
         public_checks(c, sid, cid, slot["slot_id"])
         auth_checks(c, cleanup)
         review_checks(c, sid, cleanup)

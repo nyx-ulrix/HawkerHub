@@ -208,7 +208,9 @@ def uid() -> str:
 # password is never stored, and ck_user_hash_not_plain in the schema refuses a value that is not a hash.
 def _session_user(u: dict) -> dict:
     """Log `u` in, storing only public fields (never the hash)."""
+    from app import DEMO_ACCOUNTS
     session["user"] = {k: u[k] for k in ("user_id", "email", "display_name", "role")}
+    session["user"]["demo"] = u["email"] in DEMO_ACCOUNTS.values()  # read-only (see demo_read_only)
     return {"user": session["user"]}
 
 
@@ -232,6 +234,17 @@ def login():
     # Record the login time (last_login_at), then put the user in the signed session cookie.
     execute(sql.user_touch_login, (user["user_id"],))
     return _session_user(user)
+
+
+@bp.post("/auth/demo")
+def demo_login():
+    """"Try the demo": sign in as the read-only demo account for `role` (member, moderator or admin)."""
+    from app import DEMO_ACCOUNTS
+    email = DEMO_ACCOUNTS.get(text(body(), "role") or "member")
+    user = fetch_one(sql.user_by_email, (email,)) if email else None
+    if not user:
+        raise ApiError("The demo accounts aren't loaded. Run `python run.py load`.", 404)
+    return _session_user(user)  # no last-login write: the demo data stays untouched
 
 
 @bp.post("/auth/register")

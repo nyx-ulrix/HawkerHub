@@ -25,7 +25,7 @@ from pathlib import Path
 
 import pymysql
 from bson import ObjectId
-from flask import Flask, Response, abort, g, jsonify, send_from_directory, session
+from flask import Flask, Response, abort, g, jsonify, request, send_from_directory, session
 from flask.json.provider import DefaultJSONProvider
 from pymongo import errors as mongo_errors
 from werkzeug.exceptions import HTTPException
@@ -125,6 +125,11 @@ def db_error(exc: Exception) -> tuple[str, int]:
     return "The database couldn't complete that request. Please try again.", 500
 
 
+# The public demo accounts made by etl/load.py, one per role. "Try the demo" signs in as them without a
+# password, so they are read-only: demo_read_only() in create_app refuses every write they send.
+DEMO_ACCOUNTS = {"member": "demo@hawkerhub.sg", "moderator": "moderator@hawkerhub.sg", "admin": "admin@hawkerhub.sg"}
+
+
 def start_local_databases() -> None:
     """Start the local MariaDB and MongoDB if scripts/localdb.py installed them and they are not running."""
     if os.name != "nt" or not (DIST.parent.parent / ".localdb" / "mariadb").exists():
@@ -206,6 +211,17 @@ def create_app() -> Flask:
     from app.routes import bp as api_bp
     app.register_blueprint(api_bp)
     app.register_blueprint(admin_bp)
+
+    # One guard for every route: a demo session may read and sign in/out, but any other write is refused,
+    # so the shared demo data stays as loaded. Checked by email from the signed session cookie.
+    @app.before_request
+    def demo_read_only():
+        """403 DEMO_READ_ONLY for a write from a demo account."""
+        user = session.get("user")
+        if (user and user.get("email") in DEMO_ACCOUNTS.values() and request.method not in ("GET", "HEAD", "OPTIONS")
+                and request.path.startswith("/api/") and not request.path.startswith("/api/auth/")):
+            return jsonify(error="Demo account: changes are only kept in this tab.", code="DEMO_READ_ONLY"), 403
+        return None
 
     # unknown /api paths are a JSON 404, not the React page
     @app.route("/api", methods=["GET", "POST", "PUT", "PATCH", "DELETE"])

@@ -9,6 +9,10 @@ Conventions
 - JSON in, JSON out. Dates are ISO strings (`2026-09-25`), timestamps ISO with offset. Decimals
   (prices, scores) are JSON numbers. MongoDB ObjectIds are 24-char hex strings.
 - Auth is a Flask session cookie (HttpOnly, SameSite=Lax). `POST /api/auth/login` sets it.
+- Demo accounts: `demo@hawkerhub.sg` (member), `moderator@hawkerhub.sg` and `admin@hawkerhub.sg` are
+  public and read-only. Any write from their session (anything but GET outside `/api/auth/*`) answers
+  403 `{"error": "...", "code": "DEMO_READ_ONLY"}` (one `before_request` guard in app/__init__.py).
+  The React app keeps a demo visitor's changes in the tab instead (web/src/demo.ts).
 - Errors: `{"error": "human readable message"}` with 400 (validation, SIGNAL 45000 business rule,
   CHECK/duplicate/FK violation), 401 (not logged in), 403 (wrong role), 404, 409 (conflict), 503 (a
   database is not running). The message is what the UI shows: a plain sentence describing the problem,
@@ -21,9 +25,10 @@ Conventions
 
 | Method | Path | Body | Response |
 |---|---|---|---|
-| GET | `/api/me` | – | `{user: {user_id, email, display_name, role} \| null}` |
+| GET | `/api/me` | – | `{user: {user_id, email, display_name, role, demo} \| null}` |
 | POST | `/api/auth/login` | `{email, password}` | `{user}` / 400 "Wrong email or password." |
 | POST | `/api/auth/register` | `{email, display_name, password, home_postal_code?}` | `{user}` (logged in) / 400 |
+| POST | `/api/auth/demo` | `{role: member\|moderator\|admin}` | `{user}` with `demo: true` (read-only session) / 404 if the data is not loaded |
 | POST | `/api/auth/logout` | – | `{ok: true}` |
 
 ## Discovery

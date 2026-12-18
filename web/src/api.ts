@@ -13,6 +13,7 @@ import type {
   ConsistencyReport, Dish, DishInput, Grade, HygieneRow, Meta, NearbyResult, Preorder, RainRow, Review, ReviewPage,
   Photo, SearchResult, Slot, SlotDetail, StallCard, StallDetail, StallInput, StallSort, User,
 } from "./types";
+import * as demo from "./demo";
 
 /** Thrown for any non-2xx response; `message` is safe to show on screen. */
 // Keeping the status lets callers react to it: <Loaded> shows a 404 page or a log-in link for 401,
@@ -45,6 +46,12 @@ const FALLBACK: Record<number, string> = {
 // 5xx or 4xx sentence. A proxy error (502/504) or a stopped server has no JSON body, which is why the
 // fallbacks exist at all.
 async function request<T>(method: string, path: string, body?: unknown, query?: Query): Promise<T> {
+  // A demo visitor's writes stay in this tab (demo.ts); sign-in and sign-out still go to the server.
+  if (demo.active() && !path.startsWith("/auth/")) {
+    if (method !== "GET") return (await demo.write(method, path, body, load)) as T;
+    const mine = await demo.local(path, load);
+    if (mine !== undefined) return demo.read(path, mine) as T;
+  }
   const qs = new URLSearchParams();
   for (const [k, v] of Object.entries(query ?? {})) if (v != null && v !== "") qs.set(k, String(v)); // skip blanks
   const res = await fetch(`/api${path}${qs.size ? `?${qs}` : ""}`, {
@@ -58,8 +65,9 @@ async function request<T>(method: string, path: string, body?: unknown, query?: 
     const msg = data && typeof data.error === "string" ? data.error : FALLBACK[res.status] ?? (res.status >= 500 ? FALLBACK[500] : FALLBACK[400]);
     throw new ApiError(msg, res.status);
   }
-  return data as T;
+  return (demo.active() && method === "GET" ? demo.read(path, data) : data) as T;
 }
+const load = (path: string) => request<any>("GET", path);
 
 // POST and PUT send `{}` when there is no body.
 // One-line helpers so each endpoint below reads as "verb + path + typed result".
@@ -79,6 +87,8 @@ export const login = (email: string, password: string) => post<{ user: User }>("
 export const register = (b: { email: string; display_name: string; password: string; home_postal_code?: string }) =>
   post<{ user: User }>("/auth/register", b);
 export const logout = () => post<Ok>("/auth/logout");
+/** "Try the demo": signs in as the read-only demo account for a role. */
+export const demoLogin = (role: "member" | "moderator" | "admin") => post<{ user: User }>("/auth/demo", { role });
 
 // ---- discovery (home page and search) ----
 /** Cuisines and tags for dropdowns, plus site-wide totals. */

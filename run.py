@@ -103,7 +103,7 @@ def serve(dev: bool) -> None:
 def test() -> None:
     """Every test script, then a backup and restore check; stops at the first failure."""
     for script in ("tests/test_constraints.py", "tests/test_concurrency.py", "tests/test_change_stream.py",
-                   "tests/test_app.py"):
+                   "tests/test_app.py", "tests/test_demo.py"):
         print(f"--- {script}")
         sh(PY, script)
     print("--- backup and restore drill")
