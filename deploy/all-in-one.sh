@@ -49,6 +49,16 @@ FLUSH PRIVILEGES;
 SQL
 fi
 
+# First start: load the demo data (about 90 s) while a small page answers on the port, so the platform
+# sees the app listening. run.py then skips the load because the tables already have rows.
+if [ "$fresh" = 1 ]; then
+  python -m http.server "${PORT:-5000}" --bind 0.0.0.0 --directory deploy/loading >/dev/null 2>&1 &
+  loading=$!
+  python etl/load.py || true
+  kill "$loading" 2>/dev/null || true
+  wait "$loading" 2>/dev/null || true
+fi
+
 python run.py &
 app=$!
 # docker stop: the app first, then a clean shutdown of both databases (they restart without recovery).
