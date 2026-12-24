@@ -25,7 +25,7 @@ sets (`rs0`). For your own server, start `mongod --replSet rs0`, run `rs.initiat
 keep `directConnection=true` in `HH_MONGO_URI` for a single node. Atlas URIs work as they are.
 
 **The first start takes minutes.**
-Docker pulls images, builds the React app and loads the data once (about 90 seconds of loading).
+Docker pulls images, builds the React app and loads the data once, which takes a minute or two.
 Later starts take seconds because the data lives in the named volumes.
 
 ## Using the site
@@ -54,8 +54,8 @@ an account of your own.
 Set `HH_SECRET_KEY` to a fixed long random string; without it a new key is made on each start.
 
 **A stall's rating did not change after my review.**
-The stall profile is rebuilt by the worker. Make sure it is running (`python run.py` starts it; its
-log says `change stream open on reviews`). The *Top stalls* leaderboard is a snapshot and changes
+The API rebuilds the stall's profile straight after a review, and the worker catches anything it missed.
+Make sure the worker is running (`python run.py` starts it; its log says `change stream open on reviews`). The *Top stalls* leaderboard is a snapshot and changes
 only when an admin refreshes it.
 
 ## Tests
@@ -68,7 +68,7 @@ It opens eight connections at once; make sure nothing else holds locks on `colle
 example an open `mariadb` shell inside a transaction).
 
 **How do I run only one test?**
-`python tests/test_constraints.py` (or any other file in `tests/`); `python run.py test` runs all four
+`python tests/test_constraints.py` (or any other file in `tests/`); `python run.py test` runs all five
 plus the backup drill. [testing.md](testing.md) says what each one proves.
 
 ## FAQ

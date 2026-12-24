@@ -1,7 +1,8 @@
 # Guides and tutorials
 
-Step-by-step walkthroughs for the common jobs. The [README](../README.md) has the full setup
-reference; [api.md](api.md) lists every endpoint.
+Step-by-step walkthroughs for the common jobs. The [README](../README.md#quickstart) has the quick
+start, [development.md](development.md) covers running without Docker, and [api.md](api.md) lists every
+endpoint.
 
 ## Tutorial 1: first run and a tour (10 minutes)
 
@@ -23,12 +24,12 @@ reference; [api.md](api.md) lists every endpoint.
 1. Register an account (writes from the demo accounts are only kept in your tab; that works too, but
    the change stream below only fires for a real write).
 2. Open a stall, give it a score, a body and a dish tag, and submit.
-3. `app/reviews.py` writes the rating row in MariaDB, inserts the review document in MongoDB, then
-   links the two (`rating.review_doc_id`). The order and the failure cases are in
-   [consistency.md](consistency.md).
+3. `app/reviews.py` picks the document's ID, writes the rating row in MariaDB with that ID in
+   `rating.review_doc_id`, inserts the review document in MongoDB, then rebuilds the stall's profile.
+   The order and the failure cases are in [consistency.md](consistency.md).
 4. The worker (`worker/profile_rebuilder.py`, started by `run.py`) sees the insert on the `reviews`
-   change stream and rebuilds that stall's `stall_profiles` document. Its log line reads
-   `rebuilt 1 profile(s) at version ...`. Reload the stall page: the rating and the
+   change stream too, and checks that stall's `stall_profiles` document. It logs
+   `rebuilt 1 profile(s) at version ...`, and skips the write if the API's version is newer. Reload the stall page: the rating and the
    most-talked-about dishes now include your review.
 5. Reply to your own review to see a nested reply; replies can nest to any depth.
 
@@ -51,8 +52,8 @@ Press *try the demo as admin* on the log-in page and open **Admin** in the top b
 in your tab; for real writes, give an account the admin role in `app_user`
 (`UPDATE app_user SET role = 'admin' WHERE email = ...`).
 
-- **Add or edit a stall:** *Stalls* → *new stall* or a stall's name. Changes reach the stall's
-  MongoDB profile through the worker.
+- **Add or edit a stall:** *Stalls* → *new stall* or a stall's name. The API
+  rebuilds the stall's MongoDB profile straight after saving.
 - **Record a hygiene grade:** on the stall form. `sp_record_grade` writes the stall and its grade
   history together and refuses a grade dated before the newest one.
 - **Change a menu:** *Stalls* → *menu*. Prices must be positive; a dish is linked once per stall.
@@ -67,7 +68,7 @@ in your tab; for real writes, give an account the admin role in `app_user`
 ## How-to: reload or resize the demo data
 
 ```bash
-python run.py load               # drop and rebuild both databases (about 90 s)
+python run.py load               # drop and rebuild both databases (a minute or two)
 python run.py load --scale 0.25  # a quarter of the stalls and ratings, for faster runs
 docker compose down -v           # Docker: delete the volumes; the next start reloads
 ```

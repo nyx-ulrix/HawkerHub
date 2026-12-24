@@ -23,7 +23,7 @@ the decisions rather than rediscover them.
 | `percentile_cont` | `MEDIAN() OVER (PARTITION BY ...)` window function | `v_hygiene_vs_sentiment` |
 | `CHECK (parent_cuisine_id <> cuisine_id)` | dropped: MariaDB forbids `AUTO_INCREMENT` columns in `CHECK`; cuisines are only written by the ETL, which never sets a self-parent | `cuisine` |
 
-Everything else survived unchanged: 15 tables (16 with the materialised table), all three relationship
+Everything else survived unchanged: 16 tables (15 from the brief plus the `mv_stall_scores` summary), all three relationship
 kinds, the recursive cuisine hierarchy, the two composite foreign keys that encode business rules
 (`preorder_item(stall_id, dish_id) → stall_dish`, `preorder(slot_id, stall_id) → collection_slot`),
 the bcrypt-only `CHECK` on `password_hash`, the Singapore bounding-box `CHECK`, the Bayesian view,

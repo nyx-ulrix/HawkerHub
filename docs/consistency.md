@@ -58,10 +58,10 @@ both are gone afterwards. The sweep is idempotent, so running it more often is s
 
 `stall_profiles` is a denormalised read model (SQL facts + Mongo aggregates), rebuilt by
 `hawkerhub.profiles.rebuild(stall_ids, version)`. Each document carries `source_version`, and the
-rebuild is written as `updateOne({_id, source_version < version}, {$set: ...}, upsert)`. A rebuild
-with an older version than the one already stored is a no-op. The ETL stamps the wall clock in
+rebuild is written as `updateOne({_id, source_version < version or missing}, {$set: ...}, upsert)`. A rebuild
+with an older version than the one already stored is a no-op. The ETL and the API stamp the wall clock in
 milliseconds; the worker stamps the change event's cluster time (`ts.time * 1000 + ts.inc`), which is
-monotonic within a change stream and comparable with the ETL's stamp. So if two rebuilds for the same
+monotonic within a change stream and comparable with those stamps as long as the clocks roughly agree. So if two rebuilds for the same
 stall race, or a resumed stream replays an event that was already applied, the newer profile always
 wins and a stale one can never overwrite it.
 

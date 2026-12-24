@@ -1,6 +1,6 @@
 # Backup, snapshot and restore drill
 
-`scripts/backup.py` backs up both local databases (the instances `scripts/localdb.py` runs), refuses empty
+`scripts/backup.py` backs up both databases (the ones named in the settings, local by default), refuses empty
 dumps, and proves every backup restorable by restoring it into scratch databases and comparing it
 with the live ones. CI runs `backup` and `verify` on every push.
 
@@ -59,7 +59,7 @@ sweeper repairs any rating/review pair left half-linked (see `docs/consistency.m
 With the programs `scripts/localdb.py` installed in `.localdb\` (PowerShell, from the repository root):
 
 ```powershell
-$env:MYSQL_PWD = "hawkerhub-root"
+$env:MYSQL_PWD = "<HH_SQL_ROOT_PASSWORD from .env.example>"
 .localdb\mariadb\bin\mariadb-dump -h127.0.0.1 -P3307 -uroot --single-transaction --routines hawkerhub > hawkerhub.sql
 .localdb\tools\bin\mongodump --uri "mongodb://127.0.0.1:27018/?directConnection=true" --db hawkerhub --archive=mongo.archive.gz --gzip
 Get-Content hawkerhub.sql | .localdb\mariadb\bin\mariadb -h127.0.0.1 -P3307 -uroot hawkerhub
