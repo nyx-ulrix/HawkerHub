@@ -2,7 +2,7 @@
 
 **Find, review and pre-order from stalls in Singapore's hawker centres, on two databases kept in step.**
 
-[Implementation](docs/implementation.md) · [Architecture](docs/architecture.md) · [Decisions](docs/decisions.md) · [API reference](docs/api.md) · [Consistency protocol](docs/consistency.md) · [Guides](docs/guides.md) · [Rubric map](#what-to-look-at-rubric-map)
+[Live demo](https://hawkerhub.liewjiaen.com) · [Implementation](docs/implementation.md) · [Architecture](docs/architecture.md) · [Decisions](docs/decisions.md) · [API reference](docs/api.md) · [Consistency protocol](docs/consistency.md) · [Guides](docs/guides.md) · [Rubric map](#what-to-look-at-rubric-map)
 
 [![Build and test](https://github.com/nyx-ulrix/HawkerHub/actions/workflows/ci.yml/badge.svg)](https://github.com/nyx-ulrix/HawkerHub/actions/workflows/ci.yml)
 ![Python 3.11](https://img.shields.io/badge/Python-3.11-3776AB?logo=python&logoColor=white)
