@@ -44,7 +44,7 @@ The main decisions behind HawkerHub, with what each one costs. They were written
 
 ## ADR 6: Use MariaDB instead of PostgreSQL and PostGIS
 
-- **Context.** The original brief was planned for PostgreSQL 16 with PostGIS. The notes record the change and its effects, but not why it was made.
+- **Context.** The original brief was planned for PostgreSQL 16 with PostGIS. It relied on range types, exclusion constraints and spatial indexes that MariaDB handles differently.
 - **Decision.** Use MariaDB 11, and replace each PostgreSQL feature with an equivalent.
 - **Consequences.** Overlap rules became a lock and a check inside procedures, and the materialised view became a table with a refresh procedure. Distance searches can't use the spatial index, which is not noticeable with 123 centres. [Every substitution](design-notes.md#1-relational-store-mariadb-11-instead-of-postgresql--postgis)
 
